@@ -104,6 +104,17 @@ pub mod child {
         self.assertEqual(tok["--plyn-child-grandchild-root"]["value"], "#ff0000")
         self.assertEqual(tok["--plyn-child-grandchild-from-crate"]["value"], "#ff0000")
 
+    def test_a_helper_resolves_names_in_its_own_module(self):
+        src = self.SRC + '''
+pub mod helpers {
+    pub const fn parent_ink(a: f32) -> [f32; 4] {
+        [super::SHADOWED[0], super::SHADOWED[1], super::SHADOWED[2], a]
+    }
+}
+pub const FROM_HELPER: [f32; 4] = helpers::parent_ink(0.5);
+'''
+        self.assertEqual(tokens(src)["--plyn-from-helper"]["value"], "rgba(255, 0, 0, 0.5)")
+
     def test_a_bare_name_still_prefers_its_own_module(self):
         self.assertEqual(tokens(self.SRC)["--plyn-child-own"]["value"], "#0000ff")
 

@@ -77,6 +77,7 @@ class ConstFn:
     name: str
     params: list
     body: str
+    module: tuple = ()
 
 
 @dataclass
@@ -182,7 +183,8 @@ def scan(path: Path, text: str | None = None) -> Source:
             if m:
                 end = _until(code, m.end(), "}")
                 params = [p.split(":")[0].strip() for p in m.group(2).split(",") if p.strip()]
-                out.fns[m.group(1)] = ConstFn(path, line_of(m.start()), m.group(1), params, code[m.end():end])
+                module = tuple(name for _, name in stack)
+                out.fns[m.group(1)] = ConstFn(path, line_of(m.start()), m.group(1), params, code[m.end():end], module)
                 i = end + 1
                 continue
             m = _CONST.match(code, i)
@@ -440,7 +442,8 @@ class Evaluator:
             raise TokenError(f"const fn {name} ({fn.file.name}:{fn.line}) is not a single expression")
         if len(args) != len(fn.params):
             raise TokenError(f"{name} takes {len(fn.params)} arguments, got {len(args)}")
-        return self.eval(body, module, dict(zip(fn.params, args)))
+        # a helper's own names resolve where it is defined, not where it is called from
+        return self.eval(body, fn.module, dict(zip(fn.params, args)))
 
 
 # ---- output ------------------------------------------------------------------------------------
