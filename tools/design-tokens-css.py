@@ -211,9 +211,18 @@ def scan(path: Path, text: str | None = None) -> Source:
 # ---- evaluating --------------------------------------------------------------------------------
 
 _TOKEN = re.compile(
-    r"\s*(?:(?P<num>0x[0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?)(?:_?(?:f32|f64|u8|u16|u32|i32|i64|usize))?"
+    r"\s*(?:(?P<num>0x[0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?)(?:_?(?P<suf>f32|f64|u8|u16|u32|u64|i8|i16|i32|i64|usize|isize))?"
     r"|(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)|(?P<op>[-+*/()\[\],;.]))"
 )
+
+
+_FLOATS = ("f32", "f64")
+
+
+def _int_div(a, b):
+    """Rust's integer division: truncates toward zero (Python's // floors)."""
+    q = abs(a) // abs(b)
+    return q if (a >= 0) == (b >= 0) else -q
 
 
 def _tokens(expr: str) -> list:
@@ -225,8 +234,16 @@ def _tokens(expr: str) -> list:
         if not m or m.end() == i:
             raise TokenError(f"cannot read {expr[i:i + 20]!r}")
         if m.group("num") is not None:
+            # Rust keeps integer and float literals apart (`25 / 2` is 12, `2.9_f32 as i32` is 2), so
+            # an integer literal stays a Python int and only a dot, an exponent or f32/f64 makes a float
             s = m.group("num").replace("_", "")
-            out.append(("num", float(int(s, 16)) if s.lower().startswith("0x") else float(s)))
+            if s.lower().startswith("0x"):
+                n = int(s, 16)
+            elif "." in s or "e" in s.lower() or m.group("suf") in _FLOATS:
+                n = float(s)
+            else:
+                n = int(s)
+            out.append(("num", float(n) if m.group("suf") in _FLOATS else n))
         elif m.group("path") is not None:
             out.append(("path", m.group("path")))
         else:
@@ -249,18 +266,38 @@ class Evaluator:
         self.memo = {}
         self.active = set()
 
-    # name resolution: the constant's own module first, then each enclosing one, then any file's top level
+    # Name resolution. An explicit `super::` / `self::` / `crate::` path names exactly one module, so a
+    # child's own constant of the same name never shadows it. A path through a named module
+    # (`size::BODY`, `plx_gfx::gfx::tokens::NEUTRAL_500`) resolves in the module it names, or at a
+    # file's top level for another crate's path. A bare name looks in the constant's own module, then
+    # each enclosing one (the `use super::*` the modules carry).
     def lookup(self, path: str, module: tuple, env: dict):
-        segs = [s for s in path.split("::") if s not in ("super", "self", "crate")]
-        name = segs[-1]
-        if len(segs) == 1 and name in env:
-            return env[name]
-        named = tuple(segs[:-1])
-        tail = [m for m in self.modules if named and m[-len(named):] == named]
-        if tail:
-            scopes = tail
+        segs = path.split("::")
+        if segs[0] in ("super", "self", "crate"):
+            base, i = ((), 1) if segs[0] == "crate" else (module, 0)
+            while i < len(segs) - 1 and segs[i] in ("super", "self"):
+                if segs[i] == "super":
+                    if not base:
+                        raise TokenError(f"{path!r} goes above the top level")
+                    base = base[:-1]
+                i += 1
+            target = base + tuple(segs[i:-1])
+            scopes = [target] + [m for m in self.modules if target and m[-len(target):] == target and m != target]
+            if segs[0] == "crate" and not self.consts.get((target, segs[-1])):
+                scopes.append(())  # `crate::theme::X` seen from inside theme.rs: the file is the module
         else:
-            scopes = [module[:k] for k in range(len(module), -1, -1)]
+            name = segs[-1]
+            if len(segs) == 1 and name in env:
+                return env[name]
+            named = tuple(segs[:-1])
+            tail = [m for m in self.modules if named and m[-len(named):] == named]
+            if tail:
+                scopes = tail
+            elif named:
+                scopes = [()]
+            else:
+                scopes = [module[:k] for k in range(len(module), -1, -1)]
+        name = segs[-1]
         for scope in scopes:
             c = self.consts.get((scope, name))
             if c:
@@ -310,7 +347,12 @@ class Evaluator:
             while peek() in (("op", "*"), ("op", "/")):
                 op = take()[1]
                 r = unary()
-                v = v * r if op == "*" else v / r
+                if op == "*":
+                    v = v * r
+                elif isinstance(v, int) and isinstance(r, int):
+                    v = _int_div(v, r)
+                else:
+                    v = v / r
             return v
 
         def unary():
@@ -333,7 +375,9 @@ class Evaluator:
                     v = v[int(take("num")[1])]
                 elif t == ("path", "as"):
                     take()
-                    take("path")  # a numeric cast; values here are already plain numbers
+                    ty = take("path")[1]
+                    # float -> int truncates toward zero in Rust, which is what int() does
+                    v = float(v) if ty in _FLOATS else int(v)
                 else:
                     return v
 

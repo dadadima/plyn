@@ -84,6 +84,50 @@ class Evaluate(unittest.TestCase):
         self.assertNotIn("test-only", names)
 
 
+class Scoping(unittest.TestCase):
+    SRC = FIXTURE + '''
+pub const SHADOWED: [f32; 4] = rgb8(0xff, 0x00, 0x00);
+pub mod child {
+    pub const SHADOWED: [f32; 4] = rgb8(0x00, 0x00, 0xff);
+    pub const PARENTS: [f32; 4] = super::SHADOWED;
+    pub const OWN: [f32; 4] = SHADOWED;
+    pub mod grandchild {
+        pub const ROOT: [f32; 4] = super::super::SHADOWED;
+        pub const FROM_CRATE: [f32; 4] = crate::SHADOWED;
+    }
+}
+'''
+
+    def test_an_explicit_parent_path_is_never_shadowed_by_the_child(self):
+        tok = tokens(self.SRC)
+        self.assertEqual(tok["--plyn-child-parents"]["value"], "#ff0000")
+        self.assertEqual(tok["--plyn-child-grandchild-root"]["value"], "#ff0000")
+        self.assertEqual(tok["--plyn-child-grandchild-from-crate"]["value"], "#ff0000")
+
+    def test_a_bare_name_still_prefers_its_own_module(self):
+        self.assertEqual(tokens(self.SRC)["--plyn-child-own"]["value"], "#0000ff")
+
+
+class Numbers(unittest.TestCase):
+    SRC = FIXTURE + '''
+pub mod layout {
+    pub const HALF: i32 = 25 / 2;
+    pub const NEG_HALF: i32 = -7 / 2;
+    pub const WHOLE: i32 = 2.9_f32 as i32;
+    pub const FLOAT_HALF: f32 = 25.0 / 2.0;
+    pub const BACK_TO_FLOAT: f32 = 7 as f32 / 2.0;
+}
+'''
+
+    def test_integer_division_and_casts_follow_rust(self):
+        tok = tokens(self.SRC)
+        self.assertEqual(tok["--plyn-layout-half"]["value"], "12px")
+        self.assertEqual(tok["--plyn-layout-neg-half"]["value"], "-3px")
+        self.assertEqual(tok["--plyn-layout-whole"]["value"], "2px")
+        self.assertEqual(tok["--plyn-layout-float-half"]["value"], "12.5px")
+        self.assertEqual(tok["--plyn-layout-back-to-float"]["value"], "3.5px")
+
+
 class Strictness(unittest.TestCase):
     BROKEN = FIXTURE + "pub const NEW: [f32; 4] = brand_new_helper(COOL_0);\n"
 
