@@ -13,13 +13,16 @@
 //! server holds ([`hits_of`]): a held title is on a server shelf already, so it is the dedupe, and
 //! it is done against the servers' guids, not against their titles.
 //!
-//! **The lane is the catalog's alone.** It has its own state ([`CatalogLane`]), its own mailbox on
-//! the adapter ([`CatalogMailbox`], monotone on the generation) and its own publication
-//! (`SearchState::catalog`). A failed read leaves no shelf and touches neither `State` nor a server
-//! shelf, and the server shelves publish whether the catalog job is out or not. A landing is taken
-//! only for the generation on screen; a supersede (a keystroke, a roster or favourites move, a
-//! reset) clears the shelf and puts the lane back to [`CatalogLane::Idle`], and the adapter's
-//! rotation on `SearchCmd::Reset` retires the mailbox a job emitted before it answers into.
+//! **The lane is the catalog's alone.** It is one registered machine ([`CatalogLane`],
+//! `ci/machines.ini`): its state ([`CatalogState`]) holds the published shelf in its `Shown`
+//! variant, and its one reducer takes every [`CatalogEvent`] the store sends it (a pump, a landing,
+//! a refusal, a supersede) and answers with [`CatalogEffect`]s (ask, published). Beside it the lane
+//! has its own mailbox on the adapter ([`CatalogMailbox`], monotone on the generation). A failed
+//! read leaves no shelf and touches neither `State` nor a server shelf, and the server shelves
+//! publish whether the catalog job is out or not. A landing is taken only for the generation on
+//! screen; a supersede (a keystroke, a roster or favourites move, a reset) drops the shelf and puts
+//! the lane back to [`CatalogState::Idle`], and the adapter's rotation on `SearchCmd::Reset`
+//! retires the mailbox a job emitted before it answers into.
 //!
 //! **A refusal is owed again, a failure is not.** A job the runner never started answers
 //! `NotStarted` through the port's `refused`, and the lane asks again after the store's
@@ -29,6 +32,7 @@
 //!
 //! Nothing here logs the query, a title or the credential: [`SearchCatalogReq`]'s `Debug` shows
 //! the query as a character count, and the plex layer's transport logs the endpoint shape only.
+#![deny(clippy::wildcard_enum_match_arm)]
 
 use super::{search_addr, terms, Addr, Arc, Job, Mutex, Port, SearchAdapter, SearchInput, SearchState, RETRY_FRAMES};
 use crate::watchlist::model::{Asked, Kind, TileState};
@@ -113,18 +117,131 @@ fn kind_of(kind: WatchKind) -> Option<Kind> {
     }
 }
 
-/// Where the lane stands for the query on screen. Main thread only; the generation each phase is
-/// about rides in it, and a supersede puts it back to `Idle`.
+/// What the store tells the catalog lane: one owner event per thing that happens to it.
+#[derive(Debug)]
+pub(super) enum CatalogEvent {
+    /// A pump of the store, after the sources' sweep. `gen` is the query on screen; `due` says a job
+    /// can be asked now (the query has settled, it is a real query, and there is an account to ask
+    /// as); `art` is the server a shelf's artwork would be rendered through now (the first live
+    /// slot, in roster order, that answered the query).
+    Pump { gen: u32, due: bool, art: Option<ServerId> },
+    /// The read for `gen` answered: its hits, or `None` for a read that failed. `art` as in `Pump`.
+    Read { gen: u32, hits: Option<Vec<CatalogHit>>, art: Option<ServerId> },
+    /// The runner never started the job for `gen`.
+    NotStarted { gen: u32 },
+    /// The query's generation moved: a keystroke, a roster or favourites move, a retry, a reset.
+    Superseded,
+}
+
+/// What the catalog lane asks of its owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CatalogLane {
-    /// Nothing asked for the current generation: the next settled pump with an account asks.
+pub(super) enum CatalogEffect {
+    /// Emit the catalog job for generation `gen` (the owner builds the request from its inputs).
+    Ask { gen: u32 },
+    /// The published shelf changed: it landed, took its art server, or was dropped.
+    Published,
+}
+
+/// Where the lane stands for the query on screen. The generation each phase is about rides in it,
+/// and the published shelf lives in `Shown`; a supersede puts it back to `Idle`.
+#[derive(Clone, Debug)]
+pub(super) enum CatalogState {
+    /// Nothing asked for the current generation: the next pump that is due asks.
     Idle,
     /// The job for generation `gen` is out (on the outbox, parked or running).
     Asked { gen: u32 },
-    /// The runner refused generation `gen`'s job; it is asked again when `wait` reaches zero.
+    /// The runner refused generation `gen`'s job; it is asked again when `wait` reaches one.
     Owed { gen: u32, wait: u32 },
-    /// Generation `gen` has its answer: a shelf, or a failure that left none.
-    Done { gen: u32 },
+    /// Generation `gen`'s read failed: no shelf, and nothing is asked again for that query.
+    Failed { gen: u32 },
+    /// Generation `gen`'s shelf, published.
+    Shown { gen: u32, shelf: Arc<CatalogShelf> },
+}
+
+/// The catalog lane: one machine (`ci/machines.ini`), owned by `SearchState::catalog` and stepped
+/// only by the store's pump (`step_lane`) and its supersede. Main thread only.
+pub(super) struct CatalogLane {
+    phase: CatalogState,
+}
+
+impl CatalogLane {
+    pub(super) fn new() -> Self {
+        Self { phase: CatalogState::Idle }
+    }
+
+    /// Hand the lane one event; the effects are the owner's to carry out.
+    pub(super) fn step(&mut self, event: CatalogEvent) -> Vec<CatalogEffect> {
+        let mut fx = Vec::new();
+        self.transition(event, &mut fx);
+        fx
+    }
+
+    /// The published shelf, while there is one.
+    pub(super) fn shelf(&self) -> Option<&Arc<CatalogShelf>> {
+        match &self.phase {
+            CatalogState::Shown { shelf, .. } => Some(shelf),
+            CatalogState::Idle | CatalogState::Asked { .. } | CatalogState::Owed { .. } | CatalogState::Failed { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn state(&self) -> &CatalogState {
+        &self.phase
+    }
+
+    /// The lane's one writer. A landing or a refusal counts only for the generation it asked; a
+    /// pump asks when the lane is idle (or its refusal's wait is out) and the job is due, counts a
+    /// refusal's wait down, and gives a shelf with no art server the one that has answered.
+    fn transition(&mut self, event: CatalogEvent, fx: &mut Vec<CatalogEffect>) {
+        let next = match event {
+            CatalogEvent::Pump { gen, due, art } => match &self.phase {
+                CatalogState::Idle if due => {
+                    fx.push(CatalogEffect::Ask { gen });
+                    Some(CatalogState::Asked { gen })
+                }
+                CatalogState::Owed { wait, .. } if *wait > 1 => {
+                    Some(CatalogState::Owed { gen, wait: *wait - 1 })
+                }
+                CatalogState::Owed { .. } if due => {
+                    fx.push(CatalogEffect::Ask { gen });
+                    Some(CatalogState::Asked { gen })
+                }
+                CatalogState::Shown { gen: shown, shelf } if shelf.art.is_none() && art.is_some() => {
+                    fx.push(CatalogEffect::Published);
+                    Some(CatalogState::Shown { gen: *shown, shelf: Arc::new(CatalogShelf { hits: shelf.hits.clone(), art }) })
+                }
+                CatalogState::Idle | CatalogState::Owed { .. } | CatalogState::Asked { .. }
+                | CatalogState::Failed { .. } | CatalogState::Shown { .. } => None,
+            },
+            CatalogEvent::Read { gen, hits, art } => match &self.phase {
+                CatalogState::Asked { gen: asked } if *asked == gen => match hits {
+                    Some(hits) => {
+                        fx.push(CatalogEffect::Published);
+                        Some(CatalogState::Shown { gen, shelf: Arc::new(CatalogShelf { hits, art }) })
+                    }
+                    None => Some(CatalogState::Failed { gen }),
+                },
+                CatalogState::Idle | CatalogState::Asked { .. } | CatalogState::Owed { .. }
+                | CatalogState::Failed { .. } | CatalogState::Shown { .. } => None,
+            },
+            CatalogEvent::NotStarted { gen } => match &self.phase {
+                CatalogState::Asked { gen: asked } if *asked == gen => Some(CatalogState::Owed { gen, wait: RETRY_FRAMES }),
+                CatalogState::Idle | CatalogState::Asked { .. } | CatalogState::Owed { .. }
+                | CatalogState::Failed { .. } | CatalogState::Shown { .. } => None,
+            },
+            CatalogEvent::Superseded => {
+                match &self.phase {
+                    CatalogState::Shown { .. } => fx.push(CatalogEffect::Published),
+                    CatalogState::Idle | CatalogState::Asked { .. } | CatalogState::Owed { .. }
+                    | CatalogState::Failed { .. } => {}
+                }
+                Some(CatalogState::Idle)
+            }
+        };
+        if let Some(next) = next {
+            self.phase = next;
+        }
+    }
 }
 
 /// The one request a [`StoreJob::SearchCatalog`](crate::stores::StoreJob::SearchCatalog) carries, captured by the step: who asks
@@ -304,60 +421,60 @@ fn catalog_hits(io: &dyn CatalogSearchIo, req: &SearchCatalogReq) -> Option<Vec<
     Some(hits_of(&items, &answers, &req.servers))
 }
 
-/// The lane's part of one pump, after the sources' sweep: count a refused request's wait down and
-/// ask when the lane is due, take the landing (the current generation's only), and give a published
-/// shelf its art server once one has answered. The refusal a pump takes holds the full
-/// [`RETRY_FRAMES`] from the pump after it, as a source's does. Returns whether the publication
-/// changed.
+/// The lane's part of one pump, after the sources' sweep: step the lane with the pump (which asks
+/// when it is due, counts a refusal's wait down and gives a shelf its art server), then with the
+/// landing, if one came. The refusal a pump takes holds the full [`RETRY_FRAMES`] from the pump
+/// after it, as a source's does. Returns whether the publication changed.
 pub(super) fn step_lane(state: &mut SearchState, adapter: &Arc<SearchAdapter>, input: &SearchInput<'_>) -> bool {
     let qlen = state.query().trim().chars().count();
-    let mut changed = false;
-    match state.catalog_lane {
-        CatalogLane::Owed { gen, wait } if wait > 1 => state.catalog_lane = CatalogLane::Owed { gen, wait: wait - 1 },
-        CatalogLane::Owed { .. } | CatalogLane::Idle => ask(state, adapter, input),
-        CatalogLane::Asked { .. } | CatalogLane::Done { .. } => {}
-    }
+    let due = !state.armed && terms(state.query()).is_some() && input.account.is_some();
+    let art = art_server(state);
+    let mut fx = state.catalog.step(CatalogEvent::Pump { gen: state.gen, due, art });
     if let Some(mail) = adapter.catalog.take() {
-        // a landing for another generation is news about a query no longer on screen
-        if state.catalog_lane == (CatalogLane::Asked { gen: mail.gen }) && mail.gen == state.gen {
-            match mail.outcome {
-                CatalogOutcome::Read(Some(hits)) => {
+        let current = mail.gen == state.gen;
+        let event = match mail.outcome {
+            CatalogOutcome::Read(Some(hits)) => {
+                if current {
                     plx_base::eventlog::log(&format!("search: q[{qlen}ch] catalog landed, {} title(s) on no server", hits.len()));
-                    state.catalog = Some(Arc::new(CatalogShelf { hits, art: art_server(state) }));
-                    state.catalog_lane = CatalogLane::Done { gen: mail.gen };
-                    changed = true;
                 }
-                CatalogOutcome::Read(None) => {
+                CatalogEvent::Read { gen: mail.gen, hits: Some(hits), art }
+            }
+            CatalogOutcome::Read(None) => {
+                if current {
                     plx_base::eventlog::log(&format!("search: q[{qlen}ch] catalog read failed; no catalog shelf"));
-                    state.catalog_lane = CatalogLane::Done { gen: mail.gen };
                 }
-                CatalogOutcome::NotStarted => {
+                CatalogEvent::Read { gen: mail.gen, hits: None, art }
+            }
+            CatalogOutcome::NotStarted => {
+                if current {
                     plx_base::eventlog::log(&format!("search: q[{qlen}ch] catalog not started, retry in {RETRY_FRAMES}f"));
-                    state.catalog_lane = CatalogLane::Owed { gen: mail.gen, wait: RETRY_FRAMES };
                 }
+                CatalogEvent::NotStarted { gen: mail.gen }
             }
-        }
+        };
+        // a landing for another generation is news about a query no longer on screen: the lane
+        // counts it only for the generation it asked, which a supersede always moves on from
+        fx.extend(state.catalog.step(event));
     }
-    if state.catalog.as_ref().is_some_and(|shelf| shelf.art.is_none()) {
-        if let Some(art) = art_server(state) {
-            if let Some(shelf) = state.catalog.as_mut() {
-                Arc::make_mut(shelf).art = Some(art);
-                changed = true;
-            }
+    let mut changed = false;
+    for effect in fx {
+        match effect {
+            CatalogEffect::Ask { gen } => ask(state, adapter, input, gen),
+            CatalogEffect::Published => changed = true,
         }
     }
     changed
 }
 
-/// Emit the catalog job the current generation is owed, if it can be asked now: a settled real
-/// query and an account to ask as. Otherwise the lane stays as it is and a later pump asks.
-fn ask(state: &mut SearchState, adapter: &Arc<SearchAdapter>, input: &SearchInput<'_>) {
-    if state.armed {
-        return; // still settling: the keystroke burst is not over
-    }
-    let (Some(q), Some(auth)) = (terms(state.query()), input.account) else { return };
+/// Emit the catalog job the lane asked for generation `gen`: the trimmed query, the account, the
+/// keys of the pass and every live slot. The lane asks only when the pump said it is due, so the
+/// query and the account are there; a pass that finds either gone emits nothing.
+fn ask(state: &mut SearchState, adapter: &Arc<SearchAdapter>, input: &SearchInput<'_>, gen: u32) {
+    let (Some(q), Some(auth)) = (terms(state.query()), input.account) else {
+        debug_assert!(false, "the catalog lane asked with no query or no account");
+        return;
+    };
     let q = q.to_string();
-    let gen = state.gen;
     let servers: Vec<ServerId> = state.live.iter().map(|&i| ServerId::from_raw(i as u16)).collect();
     plx_base::eventlog::log(&format!("search: q[{}ch] asking the catalog limit={CATALOG_LIMIT} over {} server(s)",
         q.chars().count(), servers.len()));
@@ -366,7 +483,6 @@ fn ask(state: &mut SearchState, adapter: &Arc<SearchAdapter>, input: &SearchInpu
             keys: input.keys.clone(), servers } },
         SearchCatalogPort::to(adapter),
     ));
-    state.catalog_lane = CatalogLane::Asked { gen };
 }
 
 /// The first live slot, in roster order, that has answered the query on screen.

@@ -289,7 +289,9 @@ own guid match (`watchlist::match_on`, over the `GuidLookup` trait), and keeps t
 found by guid, not by title. A hit every server answered absent is `NotOnAnyServer`; one a server
 was silent about is `Unknown`. The answer lands in its own mailbox on the adapter, monotone on the
 generation, and is taken only for the query on screen; a keystroke, a roster or favourites move and
-a reset clear the shelf. **The lane never moves anything else**: `State`, "No results" and the
+a reset clear the shelf. The lane is one registered machine (`CatalogLane` in `ci/machines.ini`):
+its one reducer takes the pump, the landing, the refusal and the supersede, and the published shelf
+lives in its `Shown` state. **The lane never moves anything else**: `State`, "No results" and the
 server shelves neither wait for it nor change for it, and a failed read leaves no shelf and is not
 asked again for that query (a runner refusal is, after the store's `RETRY_FRAMES`). Its publication
 is `SearchSnapshot::catalog`, which `same_publication` compares. The mock's Discover stand-in

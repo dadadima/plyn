@@ -730,7 +730,9 @@ worker start and the `client_for` read inside that worker are gone too. The hous
     and the Watchlist's lease check, and `finish_search_catalog_job` keeps the `catch_unwind` guard.
     The answer lands through a monotone mailbox of its own on the adapter, ungated like the catalog
     page's, and only for the current generation; a refusal is owed again after `RETRY_FRAMES`, a
-    failed read is the generation's answer. The kind is `Direct` and never taped.
+    failed read is the generation's answer. The lane itself is a registered machine
+    (`search/catalog.rs::CatalogLane`, `ci/machines.ini`) whose `Shown` state holds the shelf. The
+    kind is `Direct` and never taped.
   Search now receives `SearchInput` before commands, pumps and publications: the same complete
   `ClientKeys` as the other stores plus captured session/profile/tenure and recents facts. The
   scope compares borrowed exact facts on stable frames; recents keeps `STORE` and `PENDING`

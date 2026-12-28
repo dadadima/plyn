@@ -421,3 +421,44 @@ fn the_request_debug_hides_the_credential_and_the_query() {
     assert!(!shown.contains("test-credential") && !shown.contains("wallace"), "{shown}");
     assert!(shown.contains("q[7ch]"), "{shown}");
 }
+
+/// The lane's reducer on its own: one ask per generation when due, a refusal owed for the wait, a
+/// landing counted only for the generation asked (its shelf held in `Shown`), the art server given
+/// once, and a supersede that drops the shelf and says so.
+#[test]
+fn the_lane_reducer_owns_every_phase_and_holds_the_shelf_in_shown() {
+    let mut lane = CatalogLane::new();
+    assert!(lane.step(CatalogEvent::Pump { gen: 3, due: false, art: None }).is_empty(), "not due: nothing asked");
+    assert!(matches!(lane.state(), CatalogState::Idle));
+    assert_eq!(lane.step(CatalogEvent::Pump { gen: 3, due: true, art: None }), [CatalogEffect::Ask { gen: 3 }]);
+    assert!(lane.step(CatalogEvent::Pump { gen: 3, due: true, art: None }).is_empty(), "asked once");
+
+    assert!(lane.step(CatalogEvent::NotStarted { gen: 2 }).is_empty(), "a refusal of another generation");
+    assert!(matches!(lane.state(), CatalogState::Asked { gen: 3 }));
+    assert!(lane.step(CatalogEvent::NotStarted { gen: 3 }).is_empty());
+    assert!(matches!(lane.state(), CatalogState::Owed { gen: 3, wait: RETRY_FRAMES }));
+    for _ in 1..RETRY_FRAMES {
+        assert!(lane.step(CatalogEvent::Pump { gen: 3, due: true, art: None }).is_empty(), "the wait holds");
+    }
+    assert_eq!(lane.step(CatalogEvent::Pump { gen: 3, due: true, art: None }), [CatalogEffect::Ask { gen: 3 }]);
+
+    let hits = hits_of(&[item(WatchKind::Movie, A, "On no server")], &[], &[]);
+    assert!(lane.step(CatalogEvent::Read { gen: 2, hits: Some(hits.clone()), art: None }).is_empty(),
+        "a landing for a generation not asked is dropped");
+    assert!(lane.shelf().is_none());
+    assert_eq!(lane.step(CatalogEvent::Read { gen: 3, hits: Some(hits), art: None }), [CatalogEffect::Published]);
+    let shown = Arc::clone(lane.shelf().expect("the shelf is in Shown"));
+    assert_eq!(shown.art, None);
+    assert_eq!(lane.step(CatalogEvent::Pump { gen: 3, due: true, art: Some(sid(1)) }), [CatalogEffect::Published]);
+    assert_eq!(lane.shelf().unwrap().art, Some(sid(1)));
+    assert_eq!(shown.art, None, "a retained shelf is never rewritten");
+    assert!(lane.step(CatalogEvent::Pump { gen: 3, due: true, art: Some(sid(0)) }).is_empty(), "the art server is kept");
+
+    assert_eq!(lane.step(CatalogEvent::Superseded), [CatalogEffect::Published], "dropping a shelf is news");
+    assert!(lane.shelf().is_none());
+    assert!(lane.step(CatalogEvent::Superseded).is_empty());
+    assert_eq!(lane.step(CatalogEvent::Pump { gen: 4, due: true, art: None }), [CatalogEffect::Ask { gen: 4 }]);
+    assert!(lane.step(CatalogEvent::Read { gen: 4, hits: None, art: None }).is_empty(), "a failure publishes nothing");
+    assert!(matches!(lane.state(), CatalogState::Failed { gen: 4 }));
+    assert!(lane.step(CatalogEvent::Pump { gen: 4, due: true, art: None }).is_empty(), "and is not asked again");
+}

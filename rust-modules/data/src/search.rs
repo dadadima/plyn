@@ -857,12 +857,11 @@ pub struct SearchState {
     query: Option<Arc<str>>,
     shelves: Option<Arc<Vec<Shelf>>>,
     state: State,
-    /// The catalog lane's publication ([`catalog`]): the current generation's shelf once it
-    /// landed, `None` before that, after a failed read, and from every supersede on. Independent of
-    /// `state` and `shelves` in both directions.
-    catalog: Option<Arc<catalog::CatalogShelf>>,
-    /// Where the catalog lane stands for the current generation.
-    catalog_lane: catalog::CatalogLane,
+    /// The catalog lane ([`catalog::CatalogLane`], a registered machine): where it stands for the
+    /// current generation, and its publication, the shelf it holds once it landed (none before
+    /// that, after a failed read, and from every supersede on). Independent of `state` and
+    /// `shelves` in both directions.
+    catalog: catalog::CatalogLane,
 
     /// The CONTENT epoch — bumped by every query change and every reset. Read by the screen to
     /// notice that the shelves under it have been replaced, including by something the screen did
@@ -936,8 +935,7 @@ impl Default for SearchState {
             query: None,
             shelves: None,
             state: State::Idle,
-            catalog: None,
-            catalog_lane: catalog::CatalogLane::Idle,
+            catalog: catalog::CatalogLane::new(),
             gen: 0,
             visible: 0,
             clients: ClientKeys::default(),
@@ -991,7 +989,7 @@ impl SearchState {
 
     /// The catalog lane's shelf for the query on screen, once it landed ([`catalog`]).
     pub fn catalog(&self) -> Option<&catalog::CatalogShelf> {
-        self.catalog.as_deref()
+        self.catalog.shelf().map(Arc::as_ref)
     }
 
     /// Standalone fixture snapshot: no retained directory and, by construction, no household
@@ -1020,7 +1018,7 @@ impl SearchState {
         view::SearchSnapshot::from_parts(
             self.query.clone(),
             self.shelves.clone(),
-            self.catalog.clone(),
+            self.catalog.shelf().cloned(),
             self.state,
             self.gen,
             recents::snapshot_with_input(&input.recents),
@@ -1310,8 +1308,7 @@ fn supersede_with_directory(
     }
     state.wins = Default::default();
     // the catalog shelf answered the old generation, and the new one is asked afresh
-    state.catalog = None;
-    state.catalog_lane = catalog::CatalogLane::Idle;
+    let _published = state.catalog.step(catalog::CatalogEvent::Superseded);
 }
 
 /// Standalone fixture scope. Production always supplies the owning Bridge's retained directory;
