@@ -291,7 +291,10 @@ was silent about is `Unknown`. The answer lands in its own mailbox on the adapte
 generation, and is taken only for the query on screen; a keystroke, a roster or favourites move and
 a reset clear the shelf. The lane is one registered machine (`CatalogLane` in `ci/machines.ini`):
 its one reducer takes the pump, the landing, the refusal and the supersede, and the published shelf
-lives in its `Shown` state. **The lane never moves anything else**: `State`, "No results" and the
+lives in its `Shown` state. A job the query has moved past stops: before its plex.tv read and before
+each server's guid lookup (which can wait out a connect timeout) it reads the store's generation off
+the adapter (`SearchAdapter::catalog_gen`, moved by every supersede; a reset retires the old
+adapter), and a stale one answers a failed read the lane drops. **The lane never moves anything else**: `State`, "No results" and the
 server shelves neither wait for it nor change for it, and a failed read leaves no shelf and is not
 asked again for that query (a runner refusal is, after the store's `RETRY_FRAMES`). Its publication
 is `SearchSnapshot::catalog`, which `same_publication` compares. The mock's Discover stand-in

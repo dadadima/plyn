@@ -98,6 +98,11 @@ struct Script {
     /// Servers whose lookup does not answer.
     silent: Vec<ServerId>,
     searches: AtomicUsize,
+    /// Guid lookups made, of any server.
+    finds: AtomicUsize,
+    /// The adapter and the generation a keystroke moves it to while the job's first lookup is out:
+    /// a supersede mid-walk, as `supersede` makes it.
+    supersede_on_find: Option<(Arc<SearchAdapter>, u32)>,
 }
 
 impl CatalogSearchIo for Script {
@@ -114,6 +119,10 @@ impl CatalogSearchIo for Script {
 
 impl GuidLookup for Script {
     fn find(&self, server: ServerId, _: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
+        self.finds.fetch_add(1, AtomicOrdering::SeqCst);
+        if let Some((adapter, gen)) = &self.supersede_on_find {
+            adapter.advance_catalog(*gen);
+        }
         if self.silent.contains(&server) {
             return Err(GuidLookupError::Unanswered);
         }
@@ -307,10 +316,13 @@ fn a_job_from_before_a_reset_lands_nowhere() {
     let mut rig = rig(1);
     let (_, job) = rig.settled("wallace");
     let retired = Arc::clone(&rig.owner.adapter);
-    // `SearchStore::run_with_directory_and_input`'s order on Reset: rotate, then reset.
+    // `SearchStore::rotate_adapter`'s order on Reset: retire, rotate, then reset.
+    retired.retire();
     rig.owner.adapter = Arc::new(SearchAdapter::default());
     rig.owner.reset();
-    answer(job, &script(vec![item(WatchKind::Movie, A, "For the profile that left")]));
+    let io = script(vec![item(WatchKind::Movie, A, "For the profile that left")]);
+    answer(job, &io);
+    assert_eq!(io.searches.load(AtomicOrdering::SeqCst), 0, "a job from a retired adapter asks plex.tv nothing");
     assert!(retired.catalog.has_mail(), "the answer reached the retired adapter");
     assert!(!rig.owner.adapter.catalog.has_mail(), "and never the replacement");
     rig.pump(0.016);
@@ -461,4 +473,60 @@ fn the_lane_reducer_owns_every_phase_and_holds_the_shelf_in_shown() {
     assert!(lane.step(CatalogEvent::Read { gen: 4, hits: None, art: None }).is_empty(), "a failure publishes nothing");
     assert!(matches!(lane.state(), CatalogState::Failed { gen: 4 }));
     assert!(lane.step(CatalogEvent::Pump { gen: 4, due: true, art: None }).is_empty(), "and is not asked again");
+}
+
+/// A job whose query was typed past before it ran asks plex.tv nothing and no server: it answers a
+/// failed read, which the lane drops, and the current query's job lands as usual.
+#[test]
+fn a_job_stale_before_it_starts_makes_no_plex_tv_call() {
+    let mut rig = rig(2);
+    let (_, old) = rig.settled("wallace");
+    let (_, current) = rig.settled("wallace shawn");
+    let io = script(vec![item(WatchKind::Movie, A, "For the old query")]);
+    answer(old, &io);
+    assert_eq!(io.searches.load(AtomicOrdering::SeqCst), 0, "no plex.tv read for a superseded query");
+    assert_eq!(io.finds.load(AtomicOrdering::SeqCst), 0, "and no server asked");
+    assert!(rig.owner.adapter.catalog.has_mail(), "the stale job still answered, once");
+    rig.pump(0.016);
+    assert!(rig.owner.state.catalog().is_none(), "its answer is dropped");
+    answer(current, &script(vec![item(WatchKind::Movie, B, "For the query on screen")]));
+    rig.pump(0.016);
+    assert_eq!(hexes(&rig.owner.state.catalog().expect("the current job landed").hits), [B]);
+}
+
+/// A supersede while the job walks the servers stops the walk: the server after the one being
+/// asked is never asked, and the lane drops the failure the job answers.
+#[test]
+fn a_job_superseded_mid_walk_asks_no_further_server() {
+    let mut rig = rig(3);
+    let (_, job) = rig.settled("wallace");
+    let gen = job.0.addr.req.0;
+    let io = Script { supersede_on_find: Some((Arc::clone(&rig.owner.adapter), gen.wrapping_add(1))),
+        ..script(vec![item(WatchKind::Movie, A, "Asked of one server only")]) };
+    answer(job, &io);
+    assert_eq!(io.searches.load(AtomicOrdering::SeqCst), 1, "it was current when it started");
+    assert_eq!(io.finds.load(AtomicOrdering::SeqCst), 1, "the first server was asked, and no further one");
+    rig.set_query("wallace shawn"); // the keystroke whose supersede the script played
+    rig.pump(0.016);
+    assert!(rig.owner.state.catalog().is_none(), "the stopped job publishes nothing");
+}
+
+/// Every supersede moves the adapter's catalog generation to the store's, and a `Reset` through the
+/// store retires the adapter it rotates away, so no job emitted from it is current again.
+#[test]
+fn a_supersede_moves_the_catalog_generation_and_a_reset_retires_the_adapter() {
+    let _fresh = fresh();
+    let mut store = crate::stores::search::SearchStore::default();
+    assert!(store.run(crate::stores::search::SearchCmd::SetQuery("wallace".into())));
+    let gen = store.query_gen();
+    let old = store.adapter_for_test();
+    assert!(old.catalog_current(gen));
+    assert!(!old.catalog_current(gen.wrapping_sub(1)));
+    assert!(store.run(crate::stores::search::SearchCmd::SetQuery("wallace shawn".into())));
+    assert!(!old.catalog_current(gen), "the keystroke's supersede moved it on");
+    assert!(old.catalog_current(store.query_gen()));
+    store.run(crate::stores::search::SearchCmd::Reset);
+    assert!(!old.catalog_current(store.query_gen()), "the rotated-away adapter is retired");
+    assert!(!old.catalog_current(gen.wrapping_add(1)));
+    assert!(store.adapter_for_test().catalog_current(store.query_gen()), "the fresh one is on the new generation");
 }

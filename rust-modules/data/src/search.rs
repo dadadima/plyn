@@ -119,7 +119,7 @@ use plx_machine::machine::{Addr, MachineId, RequestId};
 use plx_plex::plex::{Client, ClientKey, ClientKeys, ServerId};
 use crate::pms::{parse_item, PmsMovie};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod view;
@@ -567,6 +567,13 @@ pub struct SearchAdapter {
     recents_refused: AtomicBool,
     /// The catalog lane's one landing slot ([`catalog::CatalogMailbox`]), monotone on the generation.
     catalog: catalog::CatalogMailbox,
+    /// The query generation the store is on, moved by every supersede ([`SearchAdapter::advance_catalog`]):
+    /// a catalog job reads it before its plex.tv read and between its server lookups, and a job of
+    /// another generation stops there.
+    catalog_gen: AtomicU32,
+    /// Set when `SearchCmd::Reset` rotated this adapter away ([`SearchAdapter::retire`]): no catalog
+    /// job emitted from it is current any more.
+    retired: AtomicBool,
 }
 
 impl SearchAdapter {
@@ -592,6 +599,23 @@ impl SearchAdapter {
     /// asks for ONE more drain ([`owe_recents_save`]).
     fn take_recents_refused(&self) -> bool {
         self.recents_refused.swap(false, Ordering::SeqCst)
+    }
+
+    /// The store is on query generation `gen` now ([`supersede`]): a catalog job of any other
+    /// generation is stale and stops at its next check.
+    fn advance_catalog(&self, gen: u32) {
+        self.catalog_gen.store(gen, Ordering::SeqCst);
+    }
+
+    /// `SearchCmd::Reset` rotated this adapter away (`SearchStore`): every catalog job emitted from
+    /// it is stale, whatever its generation.
+    pub(crate) fn retire(&self) {
+        self.retired.store(true, Ordering::SeqCst);
+    }
+
+    /// Is a catalog job of generation `gen`, answering into this adapter, still the query on screen's?
+    fn catalog_current(&self, gen: u32) -> bool {
+        !self.retired.load(Ordering::SeqCst) && self.catalog_gen.load(Ordering::SeqCst) == gen
     }
 
     /// Drop every mailbox's contents and claim — [`supersede`]'s half of the reset.
@@ -1295,6 +1319,8 @@ fn supersede_with_directory(
     directory: Option<crate::stores::browse::DirectoryView<'_>>,
 ) {
     state.gen = state.gen.wrapping_add(1);
+    // a catalog job still walking the servers for the old generation stops at its next check
+    adapter.advance_catalog(state.gen);
     // A fresh favourite snapshot belongs to the fresh generation, and taking it HERE is what makes
     // the staleness rule need no second mailbox field: a landing projected under the old table
     // carries the old `gen`, and `pump` already discards those. One rejection rule, not two.

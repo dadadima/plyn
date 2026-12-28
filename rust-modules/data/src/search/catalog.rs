@@ -331,6 +331,12 @@ impl SearchCatalogPort {
     pub(super) fn to(adapter: &Arc<SearchAdapter>) -> Self {
         Self { adapter: Arc::clone(adapter) }
     }
+
+    /// Is the job at `addr` still the query on screen's? False once a supersede moved the store's
+    /// generation on, or a reset retired the adapter this port answers into.
+    fn is_current(&self, addr: Addr) -> bool {
+        self.adapter.catalog_current(addr.req.0)
+    }
 }
 
 impl PartialEq for SearchCatalogPort {
@@ -390,6 +396,12 @@ impl GuidLookup for LiveCatalogSearchIo<'_> {
 }
 
 /// The job's IO body: search, match against every captured slot, and post the hits to `port`.
+/// **A stale job stops**: before the plex.tv read and before each server's lookup it asks the port
+/// whether its generation is still the store's ([`SearchCatalogPort::is_current`]), so a query
+/// typed past, a roster or favourites move or a reset ends its walk of the servers (each lookup
+/// can wait out a connect timeout) at the next check. It then posts a failed read (`None`), which
+/// the lane drops as news about a generation it no longer asks, and which the monotone mailbox
+/// never lets replace a newer generation's answer.
 /// `lookup` is the registry read the runner injects (the guid match reaches a server only through
 /// the client the step's keys still name), `lease` the runner's check that the identity is still the
 /// seated one. The answer is posted OUTSIDE the `catch_unwind` guard, so a read that panics lands as
@@ -405,19 +417,33 @@ pub fn finish_search_catalog_job(port: &SearchCatalogPort, addr: Addr,
 /// [`finish_search_catalog_job`] over any [`CatalogSearchIo`]: what a data test runs a job with.
 pub(super) fn finish_search_catalog_with(port: &SearchCatalogPort, addr: Addr, io: &dyn CatalogSearchIo,
     req: &SearchCatalogReq) {
-    let hits = catch_unwind(AssertUnwindSafe(|| catalog_hits(io, req))).unwrap_or_else(|_| {
+    let current = || port.is_current(addr);
+    let hits = catch_unwind(AssertUnwindSafe(|| catalog_hits(io, req, &current))).unwrap_or_else(|_| {
         plx_base::eventlog::log("search: the catalog read panicked; the lane shows nothing");
         None
     });
     port.done(addr, SearchCatalogAnswer(hits));
 }
 
-fn catalog_hits(io: &dyn CatalogSearchIo, req: &SearchCatalogReq) -> Option<Vec<CatalogHit>> {
+fn catalog_hits(io: &dyn CatalogSearchIo, req: &SearchCatalogReq, current: &dyn Fn() -> bool) -> Option<Vec<CatalogHit>> {
+    let stale = || {
+        plx_base::eventlog::log("search: a superseded catalog read stopped");
+        None
+    };
+    if !current() {
+        return stale();
+    }
     let items = io.search(&req.auth, &req.q, req.limit).ok()?;
     let rows: Vec<(String, Kind)> = items.iter()
         .filter_map(|item| Some((item.guid.clone(), kind_of(item.kind?)?)))
         .collect();
-    let answers: Vec<Answer> = req.servers.iter().flat_map(|&sid| match_on(io, sid, &rows)).collect();
+    let mut answers: Vec<Answer> = Vec::new();
+    for &sid in &req.servers {
+        if !current() {
+            return stale();
+        }
+        answers.extend(match_on(io, sid, &rows));
+    }
     Some(hits_of(&items, &answers, &req.servers))
 }
 
