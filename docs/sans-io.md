@@ -435,6 +435,7 @@ worker start and the `client_for` read inside that worker are gone too. The hous
   `plx_data::pms::{HubRequest, HubsPort}`,
   `plx_data::search::{SearchReq, SearchPort}`,
   `plx_data::search::recents::{SaveRecentsReq, SaveRecentsPort}`,
+  `plx_data::search::catalog::{SearchCatalogReq, SearchCatalogPort}`,
   `plx_data::browse::section_hubs::{BrowseHubsReq, BrowseHubsPort}`,
   `plx_data::browse::listing_jobs::{BrowseDirectoryReq, BrowseDirectoryPort}`,
   `plx_data::browse::listing_jobs::{BrowsePageReq, BrowsePagePort}`,
