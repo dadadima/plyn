@@ -104,6 +104,14 @@
 //! a request made before the reset can only ever complete into the retired mailbox its port
 //! captured. A slot re-pointed at another server while a request is out is caught by the roster
 //! generation (a changed roster supersedes every answer) and by the runner's check of the client.
+//!
+//! ## The catalog lane
+//!
+//! Beside the per-source fetches the pump runs one more lane, [`catalog`]: Plex's own catalog for
+//! the settled query, one [`StoreJob::SearchCatalog`](crate::stores::StoreJob::SearchCatalog) per
+//! generation when the Bridge handed the step an account ([`SearchInput::account`]), its hits
+//! deduplicated against the servers by guid. Its publication is [`SearchState::catalog`]; it never
+//! moves [`State`] or a server shelf. No screen draws it yet (discussion #1659).
 #![allow(dead_code)]
 
 use plx_machine::job::{Job, Port};
@@ -115,6 +123,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod view;
+pub mod catalog;
 pub mod recents;
 pub mod scope;
 mod tail;
@@ -556,6 +565,8 @@ pub struct SearchAdapter {
     fetch: Mutex<Vec<Arc<Fetch>>>,
     /// A recents write the runner refused ([`recents::SaveRecentsPort`]), not yet seen by an edit.
     recents_refused: AtomicBool,
+    /// The catalog lane's one landing slot ([`catalog::CatalogMailbox`]), monotone on the generation.
+    catalog: catalog::CatalogMailbox,
 }
 
 impl SearchAdapter {
@@ -588,6 +599,7 @@ impl SearchAdapter {
         for mailbox in self.fetch.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             mailbox.clear();
         }
+        self.catalog.clear();
     }
 }
 
@@ -799,6 +811,10 @@ fn nsrc(state: &SearchState) -> usize {
 pub struct SearchInput<'a> {
     pub keys: &'a ClientKeys,
     pub recents: recents::Input<'a>,
+    /// The plex.tv identity the catalog lane asks as, captured by the Bridge with the session
+    /// (`StoreSessionCapture`): `None` when no profile with a plex.tv credential is seated, and
+    /// then the lane asks nothing.
+    pub account: Option<&'a crate::watchlist::WatchlistAuth>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -810,13 +826,16 @@ pub struct FixtureInput {
     pub session_generation: u64,
     pub tenure: u64,
     pub profile_key: String,
+    /// `None` unless a test seats one: the catalog lane then asks nothing.
+    pub account: Option<crate::watchlist::WatchlistAuth>,
 }
 #[cfg(any(test, feature = "test-support"))]
 impl FixtureInput {
     pub fn input(&self) -> SearchInput<'_> {
         SearchInput { keys: &self.keys, recents: recents::Input {
             session: &self.session, settled: self.settled, profile_generation: self.profile_generation,
-            session_generation: self.session_generation, tenure: self.tenure, profile_key: &self.profile_key } }
+            session_generation: self.session_generation, tenure: self.tenure, profile_key: &self.profile_key },
+            account: self.account.as_ref() }
     }
 }
 #[cfg(any(test, feature = "test-support"))]
@@ -827,7 +846,7 @@ pub fn fixture_input() -> FixtureInput {
         profile_generation: plx_plex::plex::session::current_gen(),
         session_generation: plx_plex::plex::session::visible_generation(),
         tenure: plx_plex::plex::session::tenure(),
-        profile_key: plx_plex::plex::session::current_profile_key() }
+        profile_key: plx_plex::plex::session::current_profile_key(), account: None }
 }
 
 pub struct SearchState {
@@ -838,6 +857,12 @@ pub struct SearchState {
     query: Option<Arc<str>>,
     shelves: Option<Arc<Vec<Shelf>>>,
     state: State,
+    /// The catalog lane's publication ([`catalog`]): the current generation's shelf once it
+    /// landed, `None` before that, after a failed read, and from every supersede on. Independent of
+    /// `state` and `shelves` in both directions.
+    catalog: Option<Arc<catalog::CatalogShelf>>,
+    /// Where the catalog lane stands for the current generation.
+    catalog_lane: catalog::CatalogLane,
 
     /// The CONTENT epoch — bumped by every query change and every reset. Read by the screen to
     /// notice that the shelves under it have been replaced, including by something the screen did
@@ -911,6 +936,8 @@ impl Default for SearchState {
             query: None,
             shelves: None,
             state: State::Idle,
+            catalog: None,
+            catalog_lane: catalog::CatalogLane::Idle,
             gen: 0,
             visible: 0,
             clients: ClientKeys::default(),
@@ -962,6 +989,11 @@ impl SearchState {
         self.gen
     }
 
+    /// The catalog lane's shelf for the query on screen, once it landed ([`catalog`]).
+    pub fn catalog(&self) -> Option<&catalog::CatalogShelf> {
+        self.catalog.as_deref()
+    }
+
     /// Standalone fixture snapshot: no retained directory and, by construction, no household
     /// (production reaches the scope through [`SearchState::snapshot_with_directory`], which is
     /// handed the household).
@@ -988,6 +1020,7 @@ impl SearchState {
         view::SearchSnapshot::from_parts(
             self.query.clone(),
             self.shelves.clone(),
+            self.catalog.clone(),
             self.state,
             self.gen,
             recents::snapshot_with_input(&input.recents),
@@ -1276,6 +1309,9 @@ fn supersede_with_directory(
         *s = Source::EMPTY;
     }
     state.wins = Default::default();
+    // the catalog shelf answered the old generation, and the new one is asked afresh
+    state.catalog = None;
+    state.catalog_lane = catalog::CatalogLane::Idle;
 }
 
 /// Standalone fixture scope. Production always supplies the owning Bridge's retained directory;
@@ -1424,6 +1460,9 @@ fn pump_with_optional_directory(
     if landed {
         rebuild(state);
     }
+    // The catalog lane, after the sweep: its job leaves with the sources' at the settle, and its
+    // landing (or failure) moves neither the shelves above nor the state below.
+    let catalog_moved = catalog::step_lane(state, adapter, input);
     let sources = live_sources(state, &live);
     let asking = terms(state.query()).is_some();
     let new_state = state_from_refs(&sources, asking);
@@ -1436,7 +1475,7 @@ fn pump_with_optional_directory(
         ));
         state.state = new_state;
     }
-    if !landed && !moved && !roster_changed {
+    if !landed && !moved && !roster_changed && !catalog_moved {
         return false;
     }
     // every landing repaints, the failure branch included: without this the screen sits on a
@@ -2289,3 +2328,7 @@ mod job_tests;
 #[cfg(test)]
 #[path = "search/captured_inputs_tests.rs"]
 mod captured_inputs_tests;
+
+#[cfg(test)]
+#[path = "search_catalog_tests.rs"]
+mod catalog_tests;

@@ -2,8 +2,9 @@
 //! production `Bridge` owns one [`SearchStore`]; no free selector can connect two Bridges.
 //!
 //! The store starts no worker. Its pump emits each source's fetch as a
-//! [`StoreJob::Search`](super::StoreJob::Search) and a recents edit emits its write as a
-//! [`StoreJob::SaveRecents`](super::StoreJob::SaveRecents), both on [`SearchStore::take_jobs`]; the
+//! [`StoreJob::Search`](super::StoreJob::Search) and the settled query's catalog read as a
+//! [`StoreJob::SearchCatalog`](super::StoreJob::SearchCatalog), and a recents edit emits its write
+//! as a [`StoreJob::SaveRecents`](super::StoreJob::SaveRecents), all on [`SearchStore::take_jobs`]; the
 //! `Bridge` takes them in the same call and the application's runner starts them
 //! (`docs/sans-io.md`, "The Search lane").
 
