@@ -668,7 +668,11 @@ impl SearchScreen {
         fx.push(Fx::App(AppFx::StoreWork(plx_data::stores::StoreWork::BrowseDiscovery)));
         fx.push(Fx::App(AppFx::StoreWork(plx_data::stores::StoreWork::Search { dt_us: tick.dt_us })));
         if self.step_blink(tick.dt_us) { fx.invalidate(Provenance::Input); }
-        self.fade.tick(tick.dt(), !self.draft.pending() && H::search(cx).state() != plx_data::search::State::Searching);
+        // Ready once the store stops searching, or once a landed catalog row has something to draw
+        // while a server is still out (`Searching` holds only while no SERVER has results).
+        let view = H::search(cx);
+        let ready = view.state() != plx_data::search::State::Searching || !hits_of(view).is_empty();
+        self.fade.tick(tick.dt(), !self.draft.pending() && ready);
         let colours = cx.focus.current.and_then(|key| self.rows.iter().enumerate().find_map(|(row, model)|
             model.elems.iter().position(|elem| *elem == key.elem).and_then(|col|
                 shelf_of(H::search(cx), row).filter(|_| model.kind != Kind::Catalog)?.items.get(col)).and_then(|item| match item {

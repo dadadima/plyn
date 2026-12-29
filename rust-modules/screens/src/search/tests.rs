@@ -1920,3 +1920,23 @@ fn a_new_query_drops_the_catalog_row() {
     deliver(&mut screen, &fixture, field, ScreenEvent::StoreChanged(StoreId::Search.ord(), 1));
     assert!(row_of(&screen, Kind::Catalog).is_none(), "the old query's catalog titles are gone");
 }
+
+/// **A catalog row that lands while a server is still out is drawn, not just focusable**: with no
+/// server results yet the store holds `Searching` (no "no results" while a source is pending), and the
+/// page's content fade used to wait on that alone, so the row was there for ▼ and OK at alpha 0.
+#[test]
+fn a_catalog_row_that_lands_before_any_server_answers_fades_in() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune");
+    assert_eq!(fixture.search.view().state(), plx_data::search::State::Searching, "no server has answered");
+    let mut screen = fixture.screen();
+    assert_eq!(screen.fade.alpha(), 0.0, "nothing to show yet, so the page waits at 0");
+    fixture.catalog(vec![catalog_hit(7, "Dune: Prophecy")], None);
+    assert_eq!(fixture.search.view().state(), plx_data::search::State::Searching, "the servers are still out");
+    let field = Some(screen.key(FIELD));
+    deliver(&mut screen, &fixture, field, ScreenEvent::StoreChanged(StoreId::Search.ord(), 0));
+    assert_eq!(screen.rows.iter().map(|row| row.kind).collect::<Vec<_>>(), [Kind::Catalog]);
+    for i in 40..80 { deliver(&mut screen, &fixture, field, ScreenEvent::Tick(tick(i))); }
+    assert_eq!(screen.fade.alpha(), 1.0, "the landed catalog row is on screen");
+}

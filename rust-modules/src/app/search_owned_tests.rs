@@ -1216,8 +1216,18 @@ fn owned_search_catalog_titles_open_their_page_and_hold_as_the_catalog_rows() {
     assert!(matches!(arg.kind, plx_screens::registry::ItemMenuKind::Catalog { state: TileState::NotOnAnyServer }));
     assert_eq!((arg.sid, arg.rk.as_str()), (plx_plex::plex::ServerId::UNSET, ""));
     assert_eq!(arg.catalog.as_ref().map(|c| (c.guid.clone(), c.kind)), Some((selected.guid.clone(), WatchKind::Show)));
-    let stale = rig.search_catalog_selection(&d, entry, focus).filter(|(hit, _)| hit.hex == [1; 12]);
-    assert!(stale.is_none(), "a press naming another title than the one at the focus matches nothing");
+    // A press naming another title than the one at the press's focus is refused through the
+    // command path itself, OK and hold alike, and opens nothing.
+    let instance = d.nav.instance_of(entry).expect("Search mounted");
+    let ret = d.return_state();
+    use plx_screens::registry::SearchReq;
+    for stale in [SearchReq::Catalog { hex: [1; 12] }, SearchReq::CatalogMenu { hex: [1; 12] }] {
+        let outcome = crate::app::content::execute_search_command(&mut d, &mut rig, MachineId::Instance(instance), stale.clone(), ret.clone());
+        assert_eq!(outcome, plx_machine::machine::AppCommandOutcome::Refused, "{stale:?} names a title the focus is not on");
+        for i in 0..4 { super::frame(&mut d, &mut rig, tick(100 + i), vec![]); }
+        assert!(d.top_arg() == Some(&AppArg::Search), "{stale:?} opened nothing");
+        assert!(!d.overlay_open(), "{stale:?} presented no menu");
+    }
 
     // OK: the catalog page of the title
     frame(&mut d, &mut rig, AppArg::Search, tick(3), script_key(Key::Ok, tick(3)));
