@@ -43,8 +43,9 @@ impl RowCards<'_> {
 }
 
 /// What catalog title `hit` draws as its poster: the absolute catalog URL, fetched by the art
-/// server's photo transcoder (the Watchlist's rule for a title no server holds); with no art server
-/// yet, the skeleton.
+/// server's photo transcoder (`CatalogShelf::art`, ranked as the Watchlist ranks its art server);
+/// with no art server yet, or no poster in the catalog's answer, the skeleton, as a Watchlist tile
+/// with nothing to fetch draws (Q9).
 fn hit_facts(hit: &CatalogHit, art: Option<plx_plex::plex::ServerId>) -> Option<plx_ui::tile::TileFacts<'_>> {
     let art = art.filter(|_| !hit.thumb.is_empty())?;
     Some(plx_ui::tile::TileFacts {

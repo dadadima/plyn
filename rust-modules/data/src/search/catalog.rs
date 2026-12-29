@@ -521,9 +521,23 @@ pub(super) fn land_for_test(state: &mut SearchState, hits: Vec<CatalogHit>, art:
     state.catalog.step(CatalogEvent::Read { gen, hits: Some(hits), art });
 }
 
-/// The first live slot, in roster order, that has answered the query on screen.
+/// The live slot whose photo transcoder renders the shelf's posters: of the slots that have
+/// answered the query on screen, the current server, else one this account owns, else the first in
+/// roster order (the Watchlist's `copy_rank`), so a friend's shared server fetches them only when
+/// none of the user's own has answered.
 fn art_server(state: &SearchState) -> Option<ServerId> {
+    let keys = &state.clients;
+    let rank = |sid: ServerId| {
+        if sid != ServerId::UNSET && keys.current() == sid {
+            0
+        } else if keys.facts(sid).and_then(|f| f.described).is_some_and(|f| f.owned) {
+            1
+        } else {
+            2
+        }
+    };
     state.live.iter().copied()
-        .find(|&i| super::source(state, i).status == super::Status::Answered)
+        .filter(|&i| super::source(state, i).status == super::Status::Answered)
         .map(|i| ServerId::from_raw(i as u16))
+        .min_by_key(|&sid| rank(sid))
 }

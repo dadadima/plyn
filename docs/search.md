@@ -245,7 +245,7 @@ it is the first stop under the field.
 - **A tile is a catalog title.** Its element is interned by the title's catalog id
   (`Identity::Tag(Kind::Catalog, UNSET, <hex>)`), so it survives the shelf being republished. Its
   poster is the catalog's absolute `thumb`, rendered by the shelf's art server's photo transcoder
-  (`CatalogShelf::art`, the Watchlist's rule for a title no server holds); before any server has
+  (`CatalogShelf::art`: of the servers that answered the query, the current one, else one the account owns, else the first in roster order, as the Watchlist's `copy_rank` ranks a copy); before any server has
   answered the tile draws the skeleton poster. Its caption is the one Under posters builder over what
   the catalog says of the title (title, year, kind); nothing else is known, so the row is worded like a
   Watchlist title with no copy. No owner is credited and no ground colour is borrowed.
@@ -305,7 +305,7 @@ on 2026-12-28:
 |---|---|
 | One `SearchResults` group (`id` `external`, "More Ways To Watch"), its `SearchResult[]` of `{score, Metadata}` in relevance order, fuzzy foreign-language matches included ("Mord in den Dünen") | the client flattens `SearchResult[*].Metadata` in wire order and keeps movies and shows once each, in Plex's order; nothing re-ranks them |
 | `limit` counts in total with a floor of 10 (5 answers 10, 30 answers 30), and `X-Plex-Container-Start`/`-Size` are ignored | one request per query: `search::catalog::CATALOG_LIMIT` is 20, registered in `ci/list-caps.ini` as an open reach cap, because the service does not page |
-| `thumb` and `art` are absolute URLs on `image.tmdb.org`, `metadata-static.plex.tv` and `m.media-amazon.com` | the shelf names an art server (`CatalogShelf::art`, the first live server, in roster order, that answered the query) whose photo transcoder renders them, as a person's headshot is rendered: the SERVER fetches the picture from that host, which `PRIVACY.md`'s Search paragraph says |
+| `thumb` and `art` are absolute URLs on `image.tmdb.org`, `metadata-static.plex.tv` and `m.media-amazon.com` | the shelf names an art server (`CatalogShelf::art`, of the servers that answered the query the current one, else an owned one, else the first in roster order) whose photo transcoder renders them, as a person's headshot is rendered: the SERVER fetches the picture from that host, which `PRIVACY.md`'s Search paragraph says |
 | the service needs no token, and `%2C` and a literal comma both work | the request carries the account token anyway, as every call of that transport does |
 
 The lane (`rust-modules/data/src/search/catalog.rs`) asks once per query generation: when the query
