@@ -31,8 +31,9 @@ Search. While a profile with a Plex account is in use, Płyń also asks Plex’s
 (discover.provider.plex.tv) for movies and shows matching what you type in Search, so it can show
 titles that are not on your servers. The request is made once you stop typing and carries the search
 text, the app’s client identifier and the profile’s Plex account token, so it tells Plex what the
-profile searched for. Nothing is sent for a profile without a Plex account. Płyń’s developer does not
-receive these requests.
+profile searched for. Your Plex Media Server then fetches the posters of the titles shown itself, from
+the image hosts that Plex’s answer names. Nothing is sent for a profile without a Plex account. Płyń’s
+developer does not receive these requests.
 
 ## Plex Media Servers
 
