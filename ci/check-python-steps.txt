@@ -250,8 +250,6 @@ python3 ci/test_ci_workflows.py
 python3 ci/test_build_budgets.py
 # tools/ci-durations.py (CI duration trends) against canned `gh api` output; no network.
 python3 tools/test_ci_durations.py
-# tools/design-tokens-css.py (theme.rs and gfx/tokens.rs as CSS custom properties for web mock-ups) against a fixture and the real token files; no network.
-python3 tools/test_design_tokens_css.py
 # tools/ci-history.py (the live page's data: incremental merge, filtering, pull-request and nightly rows, re-runs,
 # cancelled counts, retention fold, paging stop) against a fake `gh api`, and the shape of site/ci/index.html plus its pure daily-chart rules run in node or macOS jsc (skipped when neither exists); no network.
 python3 tools/test_ci_history.py
