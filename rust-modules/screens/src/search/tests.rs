@@ -1940,3 +1940,37 @@ fn a_catalog_row_that_lands_before_any_server_answers_fades_in() {
     for i in 40..80 { deliver(&mut screen, &fixture, field, ScreenEvent::Tick(tick(i))); }
     assert_eq!(screen.fade.alpha(), 1.0, "the landed catalog row is on screen");
 }
+
+/// **Shelves that land above a focused catalog row do not move it** (screens/src/AGENTS.md, "A
+/// landing must not move ground somebody is looking at"): the catalog answered first and the viewer
+/// is on it; a slow server's rows then land above. The focused poster stands where it stood in the
+/// landing frame, and the page then eases only as far as its end allows, never off screen.
+#[test]
+fn server_rows_landing_above_a_focused_catalog_row_do_not_move_it() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune");
+    fixture.catalog(vec![catalog_hit(8, "Dune: Prophecy"), catalog_hit(9, "Jodorowsky's Dune")], None);
+    let mut screen = fixture.screen();
+    let mut engine = seated(&screen, &fixture);
+    let title = step_dir(&mut screen, &fixture, &mut engine, Dir::Down).unwrap();
+    assert_eq!(row_of(&screen, Kind::Catalog).map(|row| screen.rows[row].elems[0]), Some(title.elem));
+    for i in 40..80 { deliver(&mut screen, &fixture, Some(title), ScreenEvent::Tick(tick(i))); }
+    let y = |screen: &SearchScreen, fixture: &Fixture| {
+        <SearchScreen as Focusable<HostFixture>>::place(screen, &title.elem, &fixture.cx(Some(title)), At::Drawn)
+            .map(|placed| placed.rect.y).expect("the focused poster is placed")
+    };
+    let before = y(&screen, &fixture);
+    fixture.shelves(vec![shelf(Kind::Movie, "dune", 6), shelf(Kind::Show, "dune", 4)]);
+    deliver(&mut screen, &fixture, Some(title), ScreenEvent::StoreChanged(StoreId::Search.ord(), 1));
+    assert_eq!(screen.rows.iter().map(|row| row.kind).collect::<Vec<_>>(), [Kind::Movie, Kind::Show, Kind::Catalog]);
+    assert!((y(&screen, &fixture) - before).abs() < 1.0, "the landing frame leaves the focused poster where it was");
+    let mut last = y(&screen, &fixture);
+    for i in 80..140 {
+        deliver(&mut screen, &fixture, Some(title), ScreenEvent::Tick(tick(i)));
+        let now = y(&screen, &fixture);
+        assert!((now - last).abs() < 40.0, "the page eases, it does not jump ({last} -> {now} at tick {i})");
+        assert!(now + plx_ui::consts::CARD_H <= plx_ui::consts::SCR_H, "the focused poster stays on screen ({now})");
+        last = now;
+    }
+}

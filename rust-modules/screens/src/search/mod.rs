@@ -406,12 +406,22 @@ impl<H: SearchLike> Machine<H> for SearchScreen {
         let store_changed = matches!(ev, ScreenEvent::StoreChanged(store, _) if *store == StoreId::Search.ord());
         if store_changed { self.notices += 1; }
         let acknowledged = matches!(ev, ScreenEvent::Mount) || store_changed;
+        // A landing must not move the row somebody is looking at (screens/src/AGENTS.md): where the
+        // focused result row stands before the store's change re-lays the page, so the scroll can
+        // follow it when shelves land above it (a slow server's results above the catalog row).
+        let held = if store_changed { self.focused_row_top(cx) } else { None };
+        let (target_before, scroll_before) = (self.stack.target(), self.stack.scroll());
         let mut follow = self.sync(cx, acknowledged, fx);
         if let ScreenEvent::RestoreMemory(PageMemory::Search(memory)) = ev {
             self.restore(memory);
             follow |= self.sync(cx, true, fx);
         }
         let card = self.stack_on(ev, cx, fx);
+        // a sync that placed the page itself (a restore, a new query) has the last word
+        let placed = self.stack.target() != target_before || self.stack.scroll() != scroll_before;
+        if let Some((k, before)) = held.filter(|_| !placed) {
+            self.hold_row(k, before, cx);
+        }
         if follow { self.with_stack(|stack, page| stack.reveal(page, cx)); self.keep_home_while_editing(); }
         match ev {
             ScreenEvent::RestoreMemory(PageMemory::Search(_)) => {}
@@ -543,6 +553,24 @@ impl SearchScreen {
         let got = f(&mut stack, &*self);
         self.stack = stack;
         got
+    }
+    /// The focused result row's section and its top in document space, while focus is on one.
+    fn focused_row_top<H: SearchLike>(&self, cx: &Cx<'_, H>) -> Option<(Sec, f32)> {
+        let key = cx.focus.current.filter(|key| key.entry == self.entry)?;
+        let row = self.rows.iter().position(|row| row.elems.contains(&key.elem))?;
+        let k = self.section(row);
+        Some((k, self.stack.shelf_frame(self, cx, k)?.y + self.stack.scroll()))
+    }
+    /// Shift the scroll, and where it is headed, by however far the re-layout moved section `k`
+    /// from document top `before`, so the row stands where it stood on screen. The reveal that
+    /// follows a landing then only settles it within the page's bounds.
+    fn hold_row<H: SearchLike>(&mut self, k: Sec, before: f32, cx: &Cx<'_, H>) {
+        let Some(frame) = self.stack.shelf_frame(self, cx, k) else { return };
+        let shift = frame.y + self.stack.scroll() - before;
+        if shift.abs() < 0.5 { return; }
+        let target = self.stack.target();
+        self.stack.jump_to(self.stack.scroll() + shift);
+        self.stack.scroll_to(target + shift);
     }
     /// While the keyboard is up the page rests at its head, whatever moves focus.
     fn keep_home_while_editing(&mut self) {
