@@ -1,7 +1,7 @@
 //! The Search store's catalog lane (discussion #1659): Plex's own catalog (Discover) for the
-//! settled query, as one shelf of the titles none of the user's servers holds, meant to be drawn
-//! after the servers' shelves. This is the data path only; no screen draws the shelf yet
-//! (`docs/search.md` §2, "The catalog lane").
+//! settled query, as one shelf of the titles none of the user's servers holds, drawn after the
+//! servers' shelves as the Search screen's [`super::Kind::Catalog`] row (`docs/search.md` §2, "The
+//! catalog lane").
 //!
 //! **One job per query generation.** Once the query has settled ([`super::terms`] passes and the
 //! debounce is over) and the Bridge handed the step an account ([`super::SearchInput::account`]),
@@ -509,6 +509,16 @@ fn ask(state: &mut SearchState, adapter: &Arc<SearchAdapter>, input: &SearchInpu
             keys: input.keys.clone(), servers } },
         SearchCatalogPort::to(adapter),
     ));
+}
+
+/// Land `hits` for the query on screen through [`CatalogLane::step`], as the pump and the read would:
+/// what `SearchState::publish_catalog_for_test` publishes a fixture's shelf with.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn land_for_test(state: &mut SearchState, hits: Vec<CatalogHit>, art: Option<ServerId>) {
+    let gen = state.gen;
+    state.catalog.step(CatalogEvent::Superseded);
+    state.catalog.step(CatalogEvent::Pump { gen, due: true, art });
+    state.catalog.step(CatalogEvent::Read { gen, hits: Some(hits), art });
 }
 
 /// The first live slot, in roster order, that has answered the query on screen.
