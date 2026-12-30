@@ -1127,6 +1127,26 @@ impl DetailScreen {
         d.logo.as_deref().unwrap_or(&d.rk)
     }
 
+    /// The title logo's `(server, path)`. A catalog page's clearLogo is an absolute catalog URL its
+    /// ranked art server fetches; with none reachable, or no logo in the record, the path is empty and
+    /// the title is set in type (never asked for with `UNSET`, nor by the catalog id as a path).
+    /// The server whose photo transcoder renders this page's images: its own server, or a catalog
+    /// page's ranked art server (`None` when none is reachable).
+    fn image_source(&self, meta: Page<'_>) -> Option<ServerId> {
+        meta.image_source(self.sid, &self.rk)
+    }
+
+    fn logo_identity<'a>(&self, d: &'a Detail, meta: Page<'_>) -> (ServerId, &'a str) {
+        if self.catalog().is_some() {
+            let logo = d.logo.as_deref().unwrap_or("");
+            return match meta.image_source(self.sid, &self.rk) {
+                Some(source) => (source, logo),
+                None => (self.sid, ""),
+            };
+        }
+        (d.sid, self.logo_path(d))
+    }
+
     fn selected(&self) -> Option<&plx_data::pms::PmsMovie> {
         self.selected.as_ref()
     }
@@ -2991,13 +3011,14 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
         let meta = Page::of(cx);
         if self.card_readiness(cx) == CardReadiness::Bypass { return Default::default(); }
         let d = self.detail(meta);
-        let (sid, path) = self.art_identity(d);
+        let (sid, path) = self.art_identity_on(d, meta);
         let art = plx_ui::tex::resolve_art_on(sid.raw(), path, 1920, 1080, false, None);
         let readiness = if let Some(item) = d {
-            // Kick off the clearLogo fetch during card expansion without blocking reveal.
-            let logo = self.logo_path(item);
+            // Kick off the clearLogo fetch during card expansion without blocking reveal. A
+            // catalog title's logo is fetched through its art server, never `sid` UNSET.
+            let (logo_sid, logo) = self.logo_identity(item, meta);
             if !logo.is_empty() {
-                let _ = plx_ui::tex::logo_src(item.sid.raw(), logo);
+                let _ = plx_ui::tex::logo_src(logo_sid.raw(), logo);
             }
             CardReadiness::Ready
         } else {
@@ -3006,7 +3027,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
         // A show's on-deck episode may differ from the pressed card. Keep
         // the already visible image under the page for the whole crossfade.
         // Look up its key every frame so eviction cannot leave a stale GL id.
-        let (source, initial) = self.art_identity(None);
+        let (source, initial) = self.art_identity_on(None, meta);
         let opener = if keep_opener && !initial.is_empty() && (source, initial) != (sid, path) {
             let old = plx_ui::tex::resolve_art_on(source.raw(), initial, 1920, 1080, false, None);
             if old.id != 0 { old } else { art }
@@ -3080,7 +3101,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
             self.draw_hero(p.translate(0.0, -self.scroll.pos).alpha(hero_vis), f, d, nav_page_alpha, lifted);
         }
         if let Some(d) = d {
-            self.draw_compact_title(p, d, hero_vis, f.measure);
+            self.draw_compact_title(p, d, hero_vis, f.measure, meta);
             let focus = f
                 .focus
                 .current
@@ -3190,7 +3211,9 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
                         self.cast.draw(
                             f,
                             below_hero,
-                            &self.cards(cards::Which::Cast, d).drawn_at(row_y, self.entry, f.press),
+                            &self.cards(cards::Which::Cast, d)
+                                .images_from(self.image_source(meta))
+                                .drawn_at(row_y, self.entry, f.press),
                             self.shelf_frame(4, d, row_y),
                         );
                     }
@@ -3306,7 +3329,16 @@ impl DetailScreen {
         self.return_waiting(plx_data::stores::metadata::MetadataStore::default().view())
     }
 
-    fn art_identity<'a>(&'a self, d: Option<&'a Detail>) -> (ServerId, &'a str) {
+    /// The backdrop's `(server, path)`. A catalog page's art is an absolute catalog URL its ranked art
+    /// server fetches (`Page::image_source`); with none reachable the path is empty, so no image is
+    /// asked for with `UNSET` and the page stands on its neutral ground.
+    fn art_identity_on<'a>(&'a self, d: Option<&'a Detail>, meta: Page<'_>) -> (ServerId, &'a str) {
+        if self.catalog().is_some() {
+            return match (d, self.image_source(meta)) {
+                (Some(d), Some(source)) => (source, d.art.as_str()),
+                _ => (self.sid, ""),
+            };
+        }
         if let Some(d) = d {
             let path = if d.is_show {
                 d.resume_episode()
@@ -3328,6 +3360,13 @@ impl DetailScreen {
         self.selected()
             .map(|m| (m.sid, card_backdrop(m)))
             .unwrap_or((self.sid, ""))
+    }
+
+    /// [`Self::art_identity_on`] for a server page, which needs no catalog view (the tests' form).
+    #[cfg(test)]
+    fn art_identity<'a>(&'a self, d: Option<&'a Detail>) -> (ServerId, &'a str) {
+        let meta = Page::from(super::detail::tests::test_store().view());
+        self.art_identity_on(d, meta)
     }
 
     fn backdrop_arrival(&self, resident: bool) -> f32 {
@@ -3352,7 +3391,7 @@ impl DetailScreen {
         let sf = (self.scroll.pos / (self.content_top(measure, meta) - plx_ui::detail_layout::TOP_MARGIN))
             .clamp(0.0, 1.0);
         let base_art_alpha = (1.0 - sf) * self.preview_art;
-        let (sid, path) = self.art_identity(d);
+        let (sid, path) = self.art_identity_on(d, meta);
         let (texture, width, height) = if base_art_alpha > 0.01 {
             plx_ui::widgets::resolve_tex_wh_on(sid.raw(), path, 1920, 1080, 0)
         } else {
@@ -3438,7 +3477,7 @@ impl DetailScreen {
         use plx_ui::detail_layout::HERO_TEXT_W;
 
         let (sid, logo) = if let Some(d) = d {
-            (d.sid, self.logo_path(d))
+            self.logo_identity(d, meta)
         } else {
             self.selected()
                 .map(|m| (m.sid, m.logo.as_deref().unwrap_or(&m.rk)))
@@ -3747,7 +3786,7 @@ impl DetailScreen {
         }
     }
 
-    fn draw_compact_title(&self, p: Painter, d: &Detail, hero_visible: f32, measure: &dyn plx_machine::machine::Measure) {
+    fn draw_compact_title(&self, p: Painter, d: &Detail, hero_visible: f32, measure: &dyn plx_machine::machine::Measure, meta: Page<'_>) {
         if hero_visible >= 0.99 {
             return;
         }
@@ -3770,7 +3809,8 @@ impl DetailScreen {
             return;
         }
         let band = plx_ui::hero_logo::band_h(LogoRung::Compact);
-        HeroLogo::new(d.sid.raw(), self.logo_path(d), &d.title, LogoRung::Compact)
+        let (logo_sid, logo) = self.logo_identity(d, meta);
+        HeroLogo::new(logo_sid.raw(), logo, &d.title, LogoRung::Compact)
             .align(HAlign::Center)
             .draw(
                 p.alpha(alpha),

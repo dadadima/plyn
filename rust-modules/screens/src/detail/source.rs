@@ -52,6 +52,18 @@ impl<'a> Page<'a> {
         self.catalog
     }
 
+    /// **The server whose photo transcoder fetches the images of the item at `(sid, rk)`**: the item's
+    /// own server for a server item, and for a catalog address (a title no server holds, whose art,
+    /// logo and cast headshots are absolute catalog URLs) the catalog view's ranked art server (the
+    /// Watchlist's `art_server`: current, then owned, then roster order). `None` for a catalog address
+    /// with no reachable server: the page then draws no image, and never asks with `UNSET`.
+    pub fn image_source(&self, sid: ServerId, rk: &str) -> Option<ServerId> {
+        match catalog_hex(sid, rk) {
+            Some(_) => self.catalog.and_then(|c| c.art_server).filter(|s| s.is_set()),
+            None => Some(sid),
+        }
+    }
+
     /// The item at `(sid, rk)`: the catalog record of a catalog address, else the metadata store's
     /// current item when it is that address's.
     pub fn item(&self, sid: ServerId, rk: &str) -> Option<&'a Detail> {

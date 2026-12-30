@@ -6590,7 +6590,7 @@ fn a_late_clearlogo_still_replaces_the_text_fallback_after_card_reveal_expires()
         "once the clearLogo arrives it must replace the text fallback: {after:?}");
 
     let compact_after = plx_ui::draw_census::capture_runs(|| {
-        screen.draw_compact_title(plx_ui::Painter::recording(), &item, 0.0, &measure);
+        screen.draw_compact_title(plx_ui::Painter::recording(), &item, 0.0, &measure, test_store().view().into());
     });
     assert!(!compact_after.iter().any(|r| r.text == "Dune"),
         "compact title must also draw the resident clearLogo: {compact_after:?}");

@@ -25,6 +25,7 @@ fn record() -> plx_data::catalog::CatalogRecord {
         genres: vec!["Drama".into()],
         page: CatalogPage {
             art: Some("https://image.example/art.jpg".into()),
+            logo: Some("https://image.example/logo.png".into()),
             cast: vec![person("Lead", "Hero"), person("Second", "Sidekick")],
             directors: vec![person("Dee", "")],
             ..Default::default()
@@ -181,6 +182,53 @@ fn the_status_follows_the_tile_and_else_the_date() {
     let view = |tile| plx_data::catalog::CatalogView { hex: Some(hex()), load: &load, tile, membership: Membership::Off, art_server: None };
     assert_eq!(view(None).status(&hex()), CatalogStatus::ComingSoon, "2027-01-13 is after 2026-12-30");
     assert_eq!(view(Some(CatalogStatus::ServerOffline)).status(&hex()), CatalogStatus::ServerOffline, "the tile wins");
+    done();
+}
+
+/// **A catalog page's images go through the ranked art server, never `UNSET`**: the backdrop, the title
+/// logo and every cast headshot are absolute catalog URLs, rendered by the catalog view's art server
+/// (the Watchlist's `art_server`: current, then owned, then roster order). With no server reachable no
+/// image is asked for at all: the page stands on its ground, the title is set in type and the faces
+/// draw without a photo.
+#[test]
+fn a_catalog_pages_images_follow_the_art_server_and_never_ask_unset() {
+    let _guard = plx_base::testlock::serial();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let art = ServerId::from_raw(3);
+    for (server, expect) in [(Some(art), Some(art)), (None, None)] {
+        set_test_catalog(Some(TestCatalog { hex: hex(), load: Load::Loaded(Box::new(record())), tile: None,
+            membership: Membership::Off, art_server: server }));
+        let screen = page();
+        let meta = Page::of(&cx(&measure, None));
+        let d = screen.detail(meta).expect("the record");
+        assert_eq!(screen.image_source(meta), expect, "{server:?}");
+        let (sid, path) = screen.art_identity_on(Some(d), meta);
+        let (logo_sid, logo) = screen.logo_identity(d, meta);
+        match expect {
+            Some(art) => {
+                assert_eq!((sid, path), (art, "https://image.example/art.jpg"), "the backdrop");
+                assert_eq!((logo_sid, logo), (art, "https://image.example/logo.png"), "the logo");
+            }
+            None => {
+                assert_eq!(path, "", "no server: no backdrop is asked for");
+                assert_eq!(logo, "", "no server: the title is set in type");
+            }
+        }
+        let cards = screen.cards(cards::Which::Cast, d).images_from(screen.image_source(meta));
+        for i in 0..2 {
+            match plx_ui::cards::CardSource::<TestHost>::art(&cards, i) {
+                plx_ui::widgets::Art::Person { sid, key, .. } => match expect {
+                    Some(art) => assert_eq!((sid, key), (art.raw(), d.credit(i).unwrap().thumb.as_str()), "headshot {i}"),
+                    None => assert_eq!(key, "", "no server: headshot {i} asks for nothing"),
+                },
+                _ => panic!("a credit is a person tile"),
+            }
+        }
+        // whatever it draws, nothing is asked of the unset server
+        for (s, p) in [(sid, path), (logo_sid, logo)] {
+            assert!(s.is_set() || p.is_empty(), "{server:?}: an image asked of UNSET: {p:?}");
+        }
+    }
     done();
 }
 
