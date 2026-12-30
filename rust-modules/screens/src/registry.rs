@@ -778,6 +778,17 @@ pub use crate::detail::{hero_face, HeroCtl};
 pub fn catalog_press(m: plx_data::catalog::Membership, hex: [u8; 12]) -> crate::catalog::CatalogOut {
     crate::catalog::press_out(m.into(), hex)
 }
+/// A catalog title's status, as the catalog module words it (reached through the registry for the
+/// Detail page: a screen may not name a sibling).
+pub use crate::catalog::Status as CatalogStatusWord;
+/// The icon of a catalog title's status clause on the Detail page's facts line.
+pub fn catalog_status_icon(status: CatalogStatusWord) -> Option<plx_ui::icons::Icon> {
+    crate::catalog::status_icon(status)
+}
+/// The words of a catalog title's status clause: *Coming 13 January*, *Not on your servers*, *Server offline*.
+pub fn catalog_status_text(status: CatalogStatusWord, release: Option<&str>) -> Option<String> {
+    crate::catalog::status_text(status, release)
+}
 /// *Try again* on the Detail page of a title whose catalog read settled with nothing.
 pub fn catalog_reread(hex: [u8; 12]) -> crate::catalog::CatalogOut {
     crate::catalog::CatalogOut::Reread { hex }

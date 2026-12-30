@@ -184,6 +184,44 @@ fn the_status_follows_the_tile_and_else_the_date() {
     done();
 }
 
+/// **The facts line carries the catalog status as its last clause** (v3: "2024 · 2h 47m · Not on your
+/// servers"), behind a dot of its own: the date and length first, then the status words. A server
+/// page's facts line carries none, and a catalog title with nothing to say adds nothing.
+#[test]
+fn the_facts_line_ends_with_the_catalog_status() {
+    let _guard = plx_base::testlock::serial();
+    let _language = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let measure = plx_ui::widgets::LegacyMeasure;
+    let words = |load: Load, tile: Option<CatalogStatus>| {
+        set_test_catalog(Some(TestCatalog { hex: hex(), load, tile, membership: Membership::Off, art_server: None }));
+        let screen = page();
+        let fixture = plx_ui::fixture::FixtureMeasure;
+        let meta = Page::of(&cx(&fixture, None));
+        let d = screen.detail(meta).cloned().expect("the record");
+        let clause = screen.catalog_clause(meta);
+        let mut runs = plx_ui::draw_census::capture_runs(|| {
+            hero::draw_facts(plx_ui::Painter::recording(), &d, &[], true, clause.as_ref(), 50.0, &measure);
+        });
+        runs.sort_by(|a, b| a.at.x.total_cmp(&b.at.x));
+        (clause, runs.into_iter().map(|r| r.text).collect::<Vec<_>>())
+    };
+    let (clause, line) = words(Load::Loaded(Box::new(record())), None);
+    assert_eq!(clause.map(|c| c.icon), Some(plx_ui::icons::Icon::Clock), "a dated title not out yet");
+    assert_eq!(line.last().map(String::as_str), Some("Coming 13 January"), "{line:?}");
+    assert!(line.iter().any(|t| t == "\u{b7}"), "the clause stands behind its own dot: {line:?}");
+    let (clause, line) = words(Load::Loaded(Box::new(record())), Some(CatalogStatus::NotOnAnyServer));
+    assert_eq!(clause.map(|c| c.icon), Some(plx_ui::icons::Icon::CircleSlash));
+    assert_eq!(line.last().map(String::as_str), Some("Not on your servers"), "the tile's word wins: {line:?}");
+    let (clause, line) = words(Load::Loaded(Box::new(record())), Some(CatalogStatus::None));
+    assert!(clause.is_none() && !line.iter().any(|t| t.contains("servers") || t.starts_with("Coming")),
+        "nothing to say adds nothing: {line:?}");
+    set_test_catalog(None);
+    let server = super::tests::bare_held(ServerId::from_raw(0), "42");
+    let fixture = plx_ui::fixture::FixtureMeasure;
+    assert!(server.catalog_clause(Page::of(&cx(&fixture, None))).is_none(), "a server page has no catalog clause");
+    done();
+}
+
 /// **The catalog page's ids** (`ContentArg::Catalog`; the a11y coverage table calls this): the page
 /// projects its one hero control as `hero.watchlist`, a Button labelled with the face it wears, whose
 /// subject is the title's catalog id (`tools/a11y.py` presses it only by naming that id), and each

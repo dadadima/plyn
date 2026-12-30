@@ -3482,7 +3482,8 @@ impl DetailScreen {
         }
         if let Some(d) = d {
             let picks = Page::of(cx).picks_of(d.sid, d.play_rk());
-            hero::draw_facts(chrome, d, &picks, H::screen_inputs(cx).can_play(), chain.facts_y, cx.measure);
+            let clause = self.catalog_clause(Page::of(cx));
+            hero::draw_facts(chrome, d, &picks, H::screen_inputs(cx).can_play(), clause.as_ref(), chain.facts_y, cx.measure);
             hero::draw_people(chrome, d, chain.btn_y, measure);
         }
         // Full-trailer mode takes the action row with the rest of the page: the viewer asked for
@@ -5049,6 +5050,20 @@ impl DetailScreen {
     /// server's alone can ask it without reading a store.
     pub fn catalog(&self) -> Option<[u8; 12]> {
         source::catalog_hex(self.sid, &self.rk)
+    }
+
+    /// The facts line's status clause of a catalog page (`hero::CatalogClause`): the title's status as
+    /// the catalog view says it (the Watchlist tile's word, else the record's date rule), with its icon
+    /// and words. `None` on a server page and for a catalog title with nothing to say.
+    fn catalog_clause(&self, meta: Page<'_>) -> Option<hero::CatalogClause> {
+        let hex = self.catalog()?;
+        let view = meta.catalog()?;
+        let status: crate::registry::CatalogStatusWord = view.status(&hex).into();
+        let release = view.record(&hex).and_then(|r| r.release_date.as_deref());
+        Some(hero::CatalogClause {
+            icon: crate::registry::catalog_status_icon(status)?,
+            words: crate::registry::catalog_status_text(status, release)?,
+        })
     }
 
     /// The catalog page of `hex`, as `ContentArg::Catalog` mounts it: a Detail page addressed by the
