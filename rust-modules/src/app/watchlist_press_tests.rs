@@ -16,7 +16,7 @@ use plx_data::watchlist::model::{Kind, Reach, ServerMatch, TileState};
 use plx_data::watchlist::{decode_hex, encode_hex, WatchlistAuth, WatchlistIo};
 use plx_plex::plex::watchlist::{CatalogItem, WatchItem, WatchKind, WatchPage, WatchlistError};
 use plx_plex::plex::{GuidKind, GuidLookupError, GuidMatch, ListingFacts, ServerId};
-use plx_screens::catalog::CatalogScreen;
+use plx_screens::detail::DetailScreen;
 use plx_screens::registry::ContentArg;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -223,12 +223,15 @@ fn member(rig: &mut Bridge, n: u8) -> bool {
     rig.watchlist_member(&[n; 12])
 }
 
-fn catalog_page(d: &Dispatcher<AppHost>) -> &CatalogScreen {
-    d.top_screen()
+/// The top page, which a catalog title opens as the regular Detail page of its catalog id.
+fn catalog_page(d: &Dispatcher<AppHost>) -> &DetailScreen {
+    let page = d.top_screen()
         .expect("a page is up")
         .as_any()
-        .and_then(|s| s.downcast_ref::<CatalogScreen>())
-        .expect("the catalog page is the top page")
+        .and_then(|s| s.downcast_ref::<DetailScreen>())
+        .expect("the catalog page is the top page, a Detail page");
+    assert!(page.catalog().is_some(), "the Detail page is addressed by a catalog id");
+    page
 }
 
 /// §1.9, every state's OK and hold: a playable title (and a coming-soon one with a reachable copy,
@@ -297,14 +300,16 @@ fn the_catalog_page_loads_its_record_and_its_pill_flips_the_membership() {
         super::frame(&mut d, &mut rig, tick(10 + i), vec![]);
     }
     settle(&mut d, &mut rig, 60);
-    let vm = catalog_page(&d).view_model().clone();
-    assert!(matches!(vm.load, plx_screens::catalog::Load::Loaded { .. }), "the record landed: {:?}", vm.load);
-    assert_eq!(vm.membership, plx_screens::catalog::Membership::Off, "the list was read and the title is absent");
+    let view = rig.stores.catalog_view();
+    assert!(view.record(&hex).is_some(), "the record landed: {:?}", view.load);
+    assert_eq!(view.membership, Membership::Off, "the list was read and the title is absent");
+    assert_eq!(catalog_page(&d).watchlist(), Membership::Off, "the page's pill wears it");
     // The pill's press, as the app receives it.
     rig.catalog_effect(plx_screens::catalog::CatalogOut::Add { hex });
     assert!(member(&mut rig, 9), "the face flipped at the press");
     settle(&mut d, &mut rig, 80);
-    assert_eq!(catalog_page(&d).view_model().membership, plx_screens::catalog::Membership::On);
+    assert_eq!(rig.stores.catalog_view().membership, Membership::On);
+    assert_eq!(catalog_page(&d).watchlist(), Membership::On, "the page's pill flipped with it");
     assert_eq!(*script.writes.lock().unwrap(), vec![(hex, Intent::Add)]);
     // …and the page going away forgets the title.
     super::nav_pop(&mut d);
@@ -436,10 +441,13 @@ fn an_add_pulses_the_watchlist_tab_and_a_removal_does_not() {
 /// open. The scripted record is dated ahead of "today", so the date rule alone would say coming soon.
 #[test]
 fn the_catalog_status_follows_the_tile_state_and_moves_when_it_does() {
-    use plx_screens::catalog::{Load as ScreenLoad, Status};
-    let status = |d: &Dispatcher<AppHost>| match &catalog_page(d).view_model().load {
-        ScreenLoad::Loaded { status, .. } => *status,
-        other => panic!("the record should have landed: {other:?}"),
+    use plx_data::catalog::CatalogStatus as Status;
+    // What the open catalog page's status line reads: the catalog view's word for its title.
+    let status = |d: &Dispatcher<AppHost>, rig: &Bridge| {
+        let hex = catalog_page(d).catalog().expect("a catalog page");
+        let view = rig.stores.catalog_view();
+        assert!(view.record(&hex).is_some(), "the record should have landed: {:?}", view.load);
+        view.status(&hex)
     };
     let _serial = plx_base::testlock::serial();
     // No server on the roster: the title is Unknown, which says nothing (never "on no server").
@@ -452,7 +460,7 @@ fn the_catalog_status_follows_the_tile_state_and_moves_when_it_does() {
     }
     settle(&mut d, &mut rig, 60);
     assert_eq!(rig.watchlist_for_test().view().tile_state_of(&[1; 12]), Some(TileState::Unknown));
-    assert_eq!(status(&d), Status::None, "a silent server is not 'on no server'");
+    assert_eq!(status(&d, &rig), Status::None, "a silent server is not 'on no server'");
 
     // A server that answered "absent": released and held nowhere.
     let absent = Script::new(&[1]);
@@ -465,7 +473,7 @@ fn the_catalog_status_follows_the_tile_state_and_moves_when_it_does() {
         super::frame(&mut d, &mut rig, tick(10 + i), vec![]);
     }
     settle(&mut d, &mut rig, 60);
-    assert_eq!(status(&d), Status::NotOnAnyServer);
+    assert_eq!(status(&d, &rig), Status::NotOnAnyServer);
 
     // A copy is held, then its server goes away: the open page's line moves to "Server offline".
     let held = Script::new(&[1]);
@@ -480,13 +488,13 @@ fn the_catalog_status_follows_the_tile_state_and_moves_when_it_does() {
     }
     settle(&mut d, &mut rig, 60);
     assert_eq!(rig.watchlist_for_test().view().tile_state_of(&[1; 12]), Some(TileState::Available));
-    assert_eq!(status(&d), Status::None, "a reachable copy: nothing to say, whatever the date");
+    assert_eq!(status(&d, &rig), Status::None, "a reachable copy: nothing to say, whatever the date");
     held.up.store(false, Ordering::SeqCst);
     held.facts.fetch_add(1, Ordering::SeqCst);
     settle(&mut d, &mut rig, 100);
     assert_eq!(rig.watchlist_for_test().view().tile_state_of(&[1; 12]), Some(TileState::ServerOffline));
-    assert_eq!(status(&d), Status::ServerOffline, "the match landing re-derived the status line");
-    assert_eq!(plx_screens::catalog::status_icon(Status::ServerOffline, None), Some(plx_ui::icons::Icon::ServerSlash));
+    assert_eq!(status(&d, &rig), Status::ServerOffline, "the match landing re-derived the status line");
+    assert_eq!(plx_screens::catalog::status_icon(Status::ServerOffline.into(), None), Some(plx_ui::icons::Icon::ServerSlash));
 }
 
 /// A card row that carries no catalog id is resolved through its own server record

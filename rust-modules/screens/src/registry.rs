@@ -3325,7 +3325,15 @@ where
                 if let PageMemory::Collection(memory) = &ret.memory { page.restore(memory); }
                 Box::new(page)
             }
-            AppArg::Content(ContentArg::Catalog { hex }) => Box::new(crate::catalog::CatalogScreen::new(entry, *hex)),
+            // A title no server holds (discussion #1659): the regular Detail page, addressed by the
+            // title's catalog id, which `detail::Page` answers from the catalog store.
+            AppArg::Content(ContentArg::Catalog { hex }) => {
+                let mut page = crate::detail::DetailScreen::catalog_page(entry, *hex, H::hubs(cx));
+                if let PageMemory::Detail(spot) = &ret.memory {
+                    page.restore_memory(spot, H::metadata(cx));
+                }
+                Box::new(page)
+            }
             // the first-run Favourites screen is OWNED (§14: "retirement 5b Onboard"); the route
             // word stays the loop's while the loop still names the page
             AppArg::Onboard => Box::new(crate::onboard::OnboardScreen::first_run(
