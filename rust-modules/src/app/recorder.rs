@@ -2908,7 +2908,10 @@ mod tests {
         // `"Extension{kind:u32}"` (`SCREEN_SHAPES`, only the screen half moves): previously 0xa291_b164_274b_3065.
         // In-app update fallback sheet (#1607): adds `AppArg::UpdatePanel` (`ARG_SHAPE`) and
         // `account_menu::update_panel::SHAPE` (`SCREEN_SHAPES`, only the screen half moves): previously 0x14cb_b288_c056_fd99.
-        assert_eq!(state_fp(), 0x345a_ffcb_245a_001f, "current V13 producer census");
+        // Unified Detail for a title no server holds (discussion #1659): `CatalogScreen::SHAPE` leaves
+        // `SCREEN_SHAPES` (only the screen half moves): previously 0x345a_ffcb_245a_001f.
+        assert_eq!(state_fp(), 0xe61a_cf8d_edcd_4f58, "current V13 producer census");
+        assert_ne!(state_fp(), 0x345a_ffcb_245a_001f, "the census before the unified catalog Detail");
         assert_ne!(state_fp(), 0x14cb_b288_c056_fd99, "the census before AppArg::UpdatePanel");
         assert_ne!(state_fp(), 0xa291_b164_274b_3065, "the census before AppArg::Extension");
         assert_ne!(state_fp(), 0x8203_7c2e_b468_11a1, "the census before media deletion");

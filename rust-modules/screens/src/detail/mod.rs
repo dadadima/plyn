@@ -34,6 +34,8 @@ mod placeholder_tests;
 #[cfg(test)]
 #[path = "catalog_tests.rs"]
 mod catalog_page_tests;
+#[cfg(test)]
+pub(crate) use catalog_page_tests::catalog_page_conforms;
 
 use plx_data::metadata::{Detail, Extra, Spot};
 use crate::registry::{key_cap, unlive_excess, EvictOrder, PlayIntent};
@@ -1651,6 +1653,11 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             });
             return;
         }
+        // A catalog page whose record has not landed yet has no row to declare: its one control
+        // writes to the account for a title the catalog has to know first.
+        if self.catalog().is_some() && self.detail(meta).is_none() {
+            return;
+        }
         let set = self.hero_set(meta);
         let widths = hero::hero_widths(
             cx.measure,
@@ -2248,7 +2255,11 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
         Some(match located {
             Located::Retry => A11y::new(named("status").name("retry"), A11yRole::Button),
             Located::Hero(ctl) => {
-                let a = A11y::new(named("hero").name(ctl.a11y_name()), A11yRole::Button);
+                let mut a = A11y::new(named("hero").name(ctl.a11y_name()), A11yRole::Button);
+                // The catalog page's pill is a word, not a glyph: it reads the face it wears.
+                if ctl == hero::HeroCtl::Watchlist && self.catalog().is_some() {
+                    a = a.with_label(hero::catalog_pill_label(self.watchlist.membership()).to_string_lossy().into_owned());
+                }
                 match d.and_then(|d| hero_control_subject(ctl, d, self.selected())) {
                     Some(rk) => with_subject(a, rk),
                     None => a,
@@ -2292,6 +2303,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             return;
         }
         if g == hero::HERO_GROUP {
+            if self.catalog().is_some() && self.detail(meta).is_none() { return; }
             let (ctls, n) = hero::visible_ctls(self.hero_set(meta), self.stops(cx));
             out.extend(ctls[..n].iter().map(|ctl| ctl.elem()));
             return;
@@ -2378,6 +2390,9 @@ impl DetailScreen {
             // row to its anchor, and a control that plays is never valid while no driver is
             // composed — `hero::focusable` is the same predicate `reconcile` and
             // `hero::visible_ctls` gate on.
+            // A catalog page's pill writes to the account for a title the catalog has to know first:
+            // it is there once the record has landed, as on the catalog page it replaces.
+            Located::Hero(_) if self.catalog().is_some() && d.is_none() => false,
             Located::Hero(c) => {
                 hero::focusable(c, stops) && hero::index_of(self.hero_set(meta), c).is_some()
             }
@@ -3015,6 +3030,10 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
         (!self.full_trailer()).then_some(crate::registry::CARD_REPEAT_MS)
     }
     fn name(&self) -> &'static str {
+        // A catalog page keeps its route's heartbeat word (`route_word`); its ids are Detail's.
+        if self.catalog().is_some() { crate::registry::word::CATALOG } else { "detail" }
+    }
+    fn a11y_ns(&self) -> &'static str {
         "detail"
     }
 
@@ -3605,6 +3624,8 @@ impl DetailScreen {
 
     fn draw_buttons<H: ContentLike + crate::registry::MetadataLike>(&self, p: Painter, cx: &Cx<'_, H>, y: f32, nav_page_alpha: f32, pass: ButtonPass) {
         let meta = Page::of(cx);
+        // A catalog page draws its pill once the record it writes for has landed.
+        if self.catalog().is_some() && self.detail(meta).is_none() { return; }
         let set = self.hero_set(meta);
         let widths = hero::hero_widths(
             cx.measure,

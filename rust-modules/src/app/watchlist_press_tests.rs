@@ -494,7 +494,7 @@ fn the_catalog_status_follows_the_tile_state_and_moves_when_it_does() {
     settle(&mut d, &mut rig, 100);
     assert_eq!(rig.watchlist_for_test().view().tile_state_of(&[1; 12]), Some(TileState::ServerOffline));
     assert_eq!(status(&d, &rig), Status::ServerOffline, "the match landing re-derived the status line");
-    assert_eq!(plx_screens::catalog::status_icon(Status::ServerOffline.into(), None), Some(plx_ui::icons::Icon::ServerSlash));
+    assert_eq!(plx_screens::catalog::status_icon(Status::ServerOffline.into()), Some(plx_ui::icons::Icon::ServerSlash));
 }
 
 /// A card row that carries no catalog id is resolved through its own server record

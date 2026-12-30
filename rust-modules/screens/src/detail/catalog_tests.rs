@@ -183,3 +183,47 @@ fn the_status_follows_the_tile_and_else_the_date() {
     assert_eq!(view(Some(CatalogStatus::ServerOffline)).status(&hex()), CatalogStatus::ServerOffline, "the tile wins");
     done();
 }
+
+/// **The catalog page's ids** (`ContentArg::Catalog`; the a11y coverage table calls this): the page
+/// projects its one hero control as `hero.watchlist`, a Button labelled with the face it wears, whose
+/// subject is the title's catalog id (`tools/a11y.py` presses it only by naming that id), and each
+/// state with no record projects no hero control at all.
+pub(crate) fn catalog_page_conforms() -> plx_ui::a11y::Namespaces {
+    use plx_os::i18n::{language_on_this_thread_for_test, Preference};
+    use plx_ui::a11y::{conform, A11yPath, Role};
+    let _guard = plx_base::testlock::serial();
+    let _language = language_on_this_thread_for_test(Preference::En);
+    let mut namespaces = Vec::new();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    for (membership, label) in [(Membership::Off, "Add to Watchlist"), (Membership::On, "On Watchlist")] {
+        publish(Load::Loaded(Box::new(record())), membership);
+        let mut screen = page();
+        screen.set_watchlist(membership);
+        let cx = cx(&measure, None);
+        // the landing's interning, as the page's own step does with the catalog view in hand
+        screen.sync_keys(Page::of(&cx));
+        namespaces.push(conform::<TestHost, _>(&screen, &cx));
+        let rel = A11yPath::parse_relative("hero.watchlist").expect("a well-formed id");
+        let elem = Focusable::<TestHost>::a11y_find(&screen, &rel, &cx).expect("the pill is found by its id");
+        assert_eq!(elem, hero::ELEM_WATCHLIST);
+        let a = Focusable::<TestHost>::a11y(&screen, &elem, &cx).expect("the pill projects");
+        assert_eq!(a.role, Role::Button);
+        assert_eq!(a.label.as_deref(), Some(label), "{membership:?}");
+        assert_eq!(a.subject.as_deref(), Some(HEX), "the pill names the title it writes, by its catalog id");
+    }
+    for load in [Load::Loading, Load::NotFound, Load::Unreachable] {
+        publish(load, Membership::Off);
+        let screen = page();
+        let cx = cx(&measure, None);
+        namespaces.push(conform::<TestHost, _>(&screen, &cx));
+        assert!(Focusable::<TestHost>::a11y(&screen, &hero::ELEM_WATCHLIST, &cx).is_none(), "no record: no pill");
+    }
+    done();
+    namespaces
+}
+
+#[test]
+fn the_catalog_page_projects_its_pill_by_the_titles_catalog_id() {
+    assert!(!catalog_page_conforms().is_empty());
+}
+

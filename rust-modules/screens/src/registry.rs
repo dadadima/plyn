@@ -2169,6 +2169,9 @@ pub mod word {
     /// tool that greps for it are unchanged too.
     pub const ITEM_MENU: &str = "itemmenu";
     pub const PERSON: &str = "person";
+    /// The page of a title no server holds (`ContentArg::Catalog`): the Detail page, which keeps the
+    /// catalog page's heartbeat word so a scene and every reader of `route=` still tell the two apart.
+    pub const CATALOG: &str = "catalog";
     pub const COLLECTION: &str = "collection";
     pub const SETTINGS: &str = "settings";
     pub const PRIVACY: &str = "privacy";
@@ -3669,7 +3672,6 @@ pub const SCREEN_SHAPES: &[&str] = &[
     crate::preferences::PICKER_SHAPE,
     crate::watchlist::page::WatchlistScreen::SHAPE,
     crate::watchlist::menu::SHAPE,
-    crate::catalog::CatalogScreen::SHAPE,
     crate::versions_panel::SHAPE,
     crate::livetv::LiveTvScreen::SHAPE,
     crate::preplay_panel::SHAPE,
@@ -3920,7 +3922,10 @@ pub const SCREEN_SHAPES: &[&str] = &[
 // Previous pin: 0x4987_1f2b_9eb5_3126.
 // In-app update fallback sheet (#1607): add `AppArg::UpdatePanel` (`ARG_SHAPE`) and `account_menu::update_panel::SHAPE` (`SCREEN_SHAPES`).
 // Previous pin: 0x7170_e872_96a3_c48a.
-const SCREEN_SHAPES_PIN: u64 = 0x93aa_44dc_567d_ab42;
+// Unified Detail for a title no server holds (discussion #1659): `ContentArg::Catalog` mounts the regular
+// `DetailScreen` (`catalog_page`), so `CatalogScreen::SHAPE` leaves `SCREEN_SHAPES`; `ARG_SHAPE` is unchanged.
+// Previous pin: 0x93aa_44dc_567d_ab42. Re-record incompatible replay anchors.
+const SCREEN_SHAPES_PIN: u64 = 0x31be_2252_de31_3b7b;
 
 #[cfg(test)]
 mod arg_tests {
@@ -4322,7 +4327,7 @@ mod a11y_coverage_tests {
                 ContentArg::Person { .. } => Covered("Content::Person", crate::person::cards_harness::person_conforms),
                 ContentArg::Filmography { .. } => Covered("Content::Filmography", crate::filmography::tests::filmography_conforms),
                 ContentArg::Collection(_) => Covered("Content::Collection", crate::collection::cards_harness::collection_conforms),
-                ContentArg::Catalog { .. } => Covered("Content::Catalog", crate::catalog::tests::catalog_conforms),
+                ContentArg::Catalog { .. } => Covered("Content::Catalog", crate::detail::catalog_page_conforms),
             },
             AppArg::Settings(page) => match page {
                 SettingsPage::Root => Covered("Settings::Root", || surface(SettingsPage::Root)),
@@ -4454,6 +4459,11 @@ mod a11y_coverage_tests {
     /// why they are the same screen. A pair that is not in this list and shares a namespace is two screens
     /// whose ids would meet.
     const ONE_SCREEN_TWO_MOUNTINGS: &[(&str, &[&str], &str)] = &[(
+        "detail",
+        &["Content::Detail", "Content::Catalog"],
+        "one `DetailScreen`: `ContentArg::Catalog { hex }` mounts it as the page of a title no server holds \
+         (`DetailScreen::catalog_page`, discussion #1659); its ids are the same elements",
+    ), (
         "onboard",
         &["Onboard", "Settings::Favourites", "Settings::LibraryFavourites"],
         "one `OnboardScreen`, mounted by the first run, by the Settings editor and by the Library's editor \
