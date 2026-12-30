@@ -3828,7 +3828,7 @@ impl DetailScreen {
     /// it holds the seat, and that one control's stop. Nothing else draws: no backdrop, no hero.
     fn draw_failed<H: ContentLike + crate::registry::MetadataLike + PlayerLike>(&self, f: &mut DrawFrame<'_, '_, H>) {
         let on = f.focus.current.is_some_and(|key| key.entry == self.entry && key.elem == failed::RETRY_ELEM);
-        failed::overlay().focused(on).draw_measured(&Env::inert(), f.painter.alpha(f.page_alpha), f.measure);
+        failed::overlay_for(self.catalog().is_some()).focused(on).draw_measured(&Env::inert(), f.painter.alpha(f.page_alpha), f.measure);
         self.record_stops(f);
     }
 

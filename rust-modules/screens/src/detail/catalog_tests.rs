@@ -173,6 +173,26 @@ fn try_again_on_a_catalog_page_reads_the_record_again() {
     done();
 }
 
+/// **A catalog page that could not read its title blames the catalog, not the server**: the page
+/// reads Plex's catalog (the Watchlist's plex.tv home), so its failure is "Can't reach your
+/// Watchlist", as the catalog page it replaced said. A server page keeps its own wording.
+#[test]
+fn a_catalog_pages_failure_says_the_catalog_could_not_be_reached() {
+    let _guard = plx_base::testlock::serial();
+    let _lang = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let text = |catalog: bool| {
+        let runs = plx_ui::draw_census::capture_runs(|| {
+            failed::overlay_for(catalog).draw_measured(&plx_ui::Env::inert(), plx_ui::Painter::recording(),
+                &plx_ui::fixture::FixtureMeasure);
+        });
+        runs.iter().map(|r| r.text.clone()).collect::<Vec<_>>().join(" | ")
+    };
+    let catalog = text(true);
+    assert!(catalog.contains("Watchlist") && !catalog.contains("server"), "{catalog}");
+    let server = text(false);
+    assert!(server.contains("server"), "a server page keeps its wording: {server}");
+}
+
 /// **The status the catalog reports** (the tile's, else the record's date rule): a dated title
 /// still ahead is coming, one past it is on no server.
 #[test]
