@@ -1712,6 +1712,26 @@ fn convert_ratings(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
         .filter(|r| r.value > 0.0)
         .collect()
     };
+    rank_ratings(&mut out);
+    out
+}
+
+/// The `(image, value, type)` rows of a discover record's `Rating[]` as badges, ordered and
+/// deduplicated by the one rule a server item's are ([`rank_ratings`]): the catalog page of a title
+/// no server holds (discussion #1659) wears the same marks.
+pub fn ratings_of(rows: &[(String, f64, String)]) -> Vec<Rating> {
+    let mut out: Vec<Rating> = rows
+        .iter()
+        .filter_map(|(image, value, kind)| {
+            Some(Rating { art: RatingArt::from_image(image)?, value: *value, critic: kind == "critic" })
+        })
+        .filter(|r| r.value > 0.0)
+        .collect();
+    rank_ratings(&mut out);
+    out
+}
+
+fn rank_ratings(out: &mut Vec<Rating>) {
     // Rank orders the marks; `critic` breaks a tie inside one rank, so if a provider ever sends
     // both a critic and an audience score behind the SAME mark, the critic one still leads. Stable
     // sort, so anything these two keys don't separate keeps its wire order.
@@ -1721,7 +1741,6 @@ fn convert_ratings(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
     // own example puts `imdb://image.rating` in `audienceRatingImage`) — and two identical marks
     // carrying different numbers is worse than one. The sort already put the one to keep first.
     out.dedup_by_key(|r| r.art.rank());
-    out
 }
 
 /// Ownership of the episode stream facts stored on a show detail page.
@@ -2675,6 +2694,24 @@ fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
     for t in tags.iter().filter(|t| !t.tag.is_empty()) {
         if !out.iter().any(|s| s == &t.tag) {
             out.push(t.tag.clone());
+        }
+    }
+    out
+}
+
+/// [`crew_credits`] over a discover record's `Director[]` and `Writer[]` (`(name, thumb, person id)`
+/// each): the catalog page of a title no server holds folds its crew by the same rule a server
+/// item's is, so the shelf and the hero's "Directed by" read the same.
+pub fn catalog_crew(directors: &[(String, String, String)], writers: &[(String, String, String)]) -> Vec<Cast> {
+    let mut out: Vec<Cast> = Vec::new();
+    for (role, list) in CREW_JOBS.iter().zip([directors, writers]) {
+        let job = role.key();
+        for (name, thumb, id) in list.iter().filter(|(name, ..)| !name.is_empty()) {
+            match out.iter_mut().find(|c| &c.tag == name) {
+                Some(c) if !c.role.ends_with(job) => c.role = CrewRole::DirectorWriter.key().to_string(),
+                Some(_) => {}
+                None => out.push(Cast { tag: name.clone(), role: job.to_string(), thumb: thumb.clone(), id: 0, tag_key: id.clone() }),
+            }
         }
     }
     out

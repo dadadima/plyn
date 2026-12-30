@@ -149,6 +149,7 @@ impl CatalogIo for Discover {
             genres: vec!["Drama".into()],
             content_rating: None,
             duration_ms: None,
+            page: Default::default(),
             cover_art: None,
         })
     }

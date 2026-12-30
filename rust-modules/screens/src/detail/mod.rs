@@ -1108,9 +1108,7 @@ impl DetailScreen {
 
     fn detail<'a>(&self, meta: impl Into<Page<'a>>) -> Option<&'a Detail> {
         let meta: Page<'a> = meta.into();
-        meta.current().filter(|d| {
-            plx_plex::plex::same_item((d.sid, d.rk.as_str()), (self.sid, self.rk.as_str()))
-        })
+        meta.item(self.sid, &self.rk)
     }
 
     /// Did this page's fetch settle without an item ([`failed`])? The store's word for the page's
@@ -4995,6 +4993,20 @@ impl DetailScreen {
             mark,
             watchlist: self.detail(meta).is_some_and(|d| plx_plex::plex::catalog_hex_of_guid(&d.guid).is_some()),
         }
+    }
+
+    /// **The catalog id of a page about a title no server holds** (discussion #1659): the page's
+    /// address is `(ServerId::UNSET, hex)` ([`source::catalog_hex`]). `None` for every page of a
+    /// server item. What this answers is fixed at mount, so every press, request and draw that is a
+    /// server's alone can ask it without reading a store.
+    pub fn catalog(&self) -> Option<[u8; 12]> {
+        source::catalog_hex(self.sid, &self.rk)
+    }
+
+    /// The catalog page of `hex`, as `ContentArg::Catalog` mounts it: a Detail page addressed by the
+    /// title's catalog id, which [`Page`] answers from the catalog store.
+    pub fn catalog_page(entry: EntryId, hex: [u8; 12], hubs: plx_data::pms::HubsView<'_>) -> Self {
+        Self::new(entry, ServerId::UNSET, plx_data::watchlist::encode_hex(&hex), hubs)
     }
 
     /// **Is a second pinned source holding THIS page's item?** — the *Also available* pill's gate,

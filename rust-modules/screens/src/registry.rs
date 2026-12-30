@@ -1786,6 +1786,12 @@ pub trait MetadataLike: AppLike + Sized {
     fn subtitle_search<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::subsearch::SubSearchView<'a>> {
         None
     }
+    /// The catalog store's read for the Detail page of a title no server holds (discussion #1659).
+    /// PROVIDED, defaulting to `None` like [`Self::subtitle_search`]: a host that publishes no catalog
+    /// draws every catalog page as one whose read has not landed.
+    fn catalog<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::catalog::CatalogView<'a>> {
+        None
+    }
 }
 
 /// A host that publishes Home's retained catalog view. The view is borrowed from the rig-owned

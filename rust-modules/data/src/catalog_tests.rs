@@ -46,6 +46,7 @@ fn item(title: &str, date: Option<&str>) -> CatalogItem {
         content_rating: None,
         duration_ms: None,
         cover_art: None,
+        page: Default::default(),
     }
 }
 
@@ -576,4 +577,56 @@ fn a_tile_state_dictates_the_status_line_and_a_silent_server_never_says_on_no_se
     assert_eq!(CatalogStatus::of_tile(T::ServerOffline), CatalogStatus::ServerOffline);
     assert_eq!(CatalogStatus::of_tile(T::Unknown), CatalogStatus::None);
     assert_eq!(CatalogStatus::of_tile(T::Available), CatalogStatus::None);
+}
+
+/// **A title no server holds, as the Detail page reads it** (discussion #1659): no server address,
+/// the title's discover id as its key, the copy and the credits of the record, and nothing a server
+/// item alone has (a file, seasons, extras, Related, a watch state).
+#[test]
+fn the_record_is_a_detail_with_no_server_and_the_records_credits() {
+    use plx_plex::plex::watchlist::{CatalogCredit, CatalogPage};
+    let credit = |name: &str, role: &str| CatalogCredit { name: name.into(), role: role.into(), thumb: format!("https://image.example/{name}.jpg"), id: "0123456789abcdef0123abcd".into() };
+    let mut covered = item("Paged", Some("2024-02-27"));
+    covered.content_rating = Some("PG-13".into());
+    covered.duration_ms = Some(10_020_000);
+    covered.page = CatalogPage {
+        art: Some("https://image.example/art.jpg".into()),
+        logo: Some("https://image.example/logo.png".into()),
+        tagline: Some("A line.".into()),
+        studio: None,
+        cast: vec![credit("Lead", "Hero"), credit("Second", "Sidekick")],
+        directors: vec![credit("Dee", "")],
+        writers: vec![credit("Dee", ""), credit("Wren", "")],
+        ratings: vec![
+            ("imdb://image.rating".into(), 8.4, "audience".into()),
+            ("rottentomatoes://image.rating.ripe".into(), 9.2, "critic".into()),
+            ("rottentomatoes://image.rating.upright".into(), 9.5, "audience".into()),
+        ],
+    };
+    let d = record_of(&covered, Some("2026-12-30")).detail;
+    assert_eq!(d.sid, ServerId::UNSET, "no server holds it");
+    assert_eq!(d.rk, HEX, "keyed by its discover id, which no numeric rating key equals");
+    assert_eq!(d.guid, format!("plex://movie/{HEX}"));
+    assert_eq!((d.is_show, d.kind.as_str()), (false, "movie"));
+    assert_eq!((d.title.as_str(), d.year, d.rating.as_str(), d.dur_ms), ("Paged", 2027, "PG-13", 10_020_000));
+    assert_eq!((d.summary.as_str(), d.tagline.as_str(), d.aired.as_str()), ("A summary.", "A line.", "2024-02-27"));
+    assert_eq!(d.art, "https://image.example/art.jpg");
+    assert_eq!(d.logo.as_deref(), Some("https://image.example/logo.png"));
+    assert_eq!(d.cast.iter().map(|c| (c.tag.as_str(), c.role.as_str())).collect::<Vec<_>>(), [("Lead", "Hero"), ("Second", "Sidekick")]);
+    assert!(d.cast.iter().all(|c| c.id == 0 && c.tag_key == "0123456789abcdef0123abcd"), "a person by discover id, never a server's numeric id");
+    assert_eq!(d.directors, ["Dee"]);
+    assert_eq!(d.crew.iter().map(|c| (c.tag.as_str(), c.role.as_str())).collect::<Vec<_>>(),
+        [("Dee", "Director, Writer"), ("Wren", "Writer")], "the writer-director is one credit, as on a server item");
+    assert_eq!(d.ratings.len(), 3, "one badge per mark");
+    assert!(d.part.is_empty() && d.seasons.is_empty() && d.extras.is_empty() && d.related.is_empty() && d.collection.is_none());
+    assert!(!d.watched && d.resume_ms == 0);
+
+    let bare = record_of(&item("Bare", None), None).detail;
+    assert_eq!(bare.art, "https://example.invalid/poster.jpg", "no art: the poster");
+    assert!(bare.logo.is_none() && bare.cast.is_empty() && bare.crew.is_empty() && bare.ratings.is_empty());
+    let mut show = item("Show", None);
+    show.item.kind = Some(WatchKind::Show);
+    show.item.guid = String::new();
+    let show = record_of(&show, None).detail;
+    assert_eq!((show.is_show, show.kind.as_str(), show.guid), (true, "show", format!("plex://show/{HEX}")), "a guid from the id");
 }
