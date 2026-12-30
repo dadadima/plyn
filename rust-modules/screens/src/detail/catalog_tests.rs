@@ -185,6 +185,40 @@ fn the_status_follows_the_tile_and_else_the_date() {
     done();
 }
 
+/// **A cast credit on a catalog page opens its person by plex.tv's person id, with no server**: the
+/// press pushes `ContentArg::Person` with `sid` UNSET, the credit's `guid` (its `tagKey`) and its name,
+/// and no server `personId`. The person store then asks no server as UNSET (each registered one finds
+/// its own id by the name: `person::tests::a_person_opened_from_a_catalog_title_asks_no_server_as_unset`).
+#[test]
+fn a_cast_credit_on_a_catalog_page_opens_its_person_by_guid() {
+    let _guard = plx_base::testlock::serial();
+    publish(Load::Loaded(Box::new(record())), Membership::Off);
+    let mut screen = page();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    screen.sync_keys(Page::of(&cx(&measure, None)));
+    let local = cast::elem(0).expect("the first credit's element");
+    let key = screen.engine_key(local).expect("the credit is interned");
+    // Stepped with the catalog view in hand, as the page always is (the `step` helper re-interns
+    // through the metadata view alone, which knows no catalog record).
+    let context = cx(&measure, Some(key));
+    let mut out = Vec::new();
+    let mut present = plx_machine::present::Present::new();
+    {
+        let mut sink = plx_machine::machine::Effects::new(&mut out,
+            plx_machine::machine::MachineId::Instance(plx_machine::machine::InstanceId(1)), &mut present);
+        plx_machine::machine::Machine::<TestHost>::step(&mut screen, &ScreenEvent::Activate(key), &context, &mut sink);
+    }
+    let pushed: Vec<_> = out.iter().filter_map(|e| match &e.fx {
+        Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Person { sid, key, guid, name, .. }))) =>
+            Some((*sid, key.clone(), guid.clone(), name.clone())),
+        _ => None,
+    }).collect();
+    assert_eq!(pushed, vec![(ServerId::UNSET, "0123456789abcdef0123abcd".to_string(),
+        "0123456789abcdef0123abcd".to_string(), "Lead".to_string())], "the credit opens its person by guid, no server");
+    assert!(out.iter().all(|e| server_effect(e).is_none()), "the press asks no server");
+    done();
+}
+
 /// **A catalog page's images go through the ranked art server, never `UNSET`**: the backdrop, the title
 /// logo and every cast headshot are absolute catalog URLs, rendered by the catalog view's art server
 /// (the Watchlist's `art_server`: current, then owned, then roster order). With no server reachable no
