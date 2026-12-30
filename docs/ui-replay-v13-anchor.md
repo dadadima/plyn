@@ -111,3 +111,17 @@ zero. The four historical fixtures remain untouched and keep their expected refu
 digests in `tests/test_harness.py` and frame counts in `tests/test_replay_fixtures.py` follow the new
 bytes.
 
+**Re-recorded for the unified catalog Detail (#1659, 2026-12-30).** A title no server holds now opens the
+regular `DetailScreen` (`ContentArg::Catalog` mounts it as a catalog page) and `CatalogScreen` is retired,
+so `CatalogScreen::SHAPE` left `SCREEN_SHAPES`: the screen census moved (`SCREEN_SHAPES_PIN`
+`0x93aa_44dc_567d_ab42` -> `0x31be_2252_de31_3b7b`; `ARG_SHAPE` is unchanged) and the current V13 producer
+fingerprint is `16580793186604896088` (`0xe61a_cf8d_edcd_4f58`, was `0x345a_ffcb_245a_001f`; pinned by
+`the_init_probe_is_synthetic_and_the_shape_is_pinned`). Both anchors were observed refused (`replay: REFUSED --
+invalid or incompatible recording`), recorded afresh on the 120 Hz macOS display (`tests/focusfp.sh --rec
+--only 12,13`, flow 13 at `FOCUS_STEP=0.35 FOCUS_SETTLE=0.6 FOCUS_BOOT_SETTLE=0.6`: the default settle
+produced a take the loader's decoded-recording budget refused, "record JSON/budget"), checked with
+`tools/plxnative-rec check` and installed with `plxnative-rec rerecord`, anchors kept. Targets and Resolve
+each grade 1285 frames for `v13-owned-input-content` and 1434 for `13-by-id-filmography`, every difference
+counter zero. No alphabet change was needed. The pins (`tools/plxnative-rec`, `.claude/hooks/outbound-guard.py`
+(its `CURRENT_FP`), `tests/test_harness.py`, `tests/test_replay_fixtures.py`) and the SHA-256 digests moved
+with it. No frame hash was edited by hand.
