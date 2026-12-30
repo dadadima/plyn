@@ -2691,9 +2691,28 @@ impl Bridge<'_> {
     /// The catalog page mounted (or read again) for `hex`: the store's `open` handed
     /// `watchlist_input()`, then its read started in this call.
     pub(crate) fn catalog_open(&mut self, hex: [u8; 12]) {
-        let input = Self::watchlist_input();
+        let input = self.catalog_input();
         { let _step = plx_base::step::StepScope::enter(); self.stores.catalog.open(hex, &input); }
         self.start_store_jobs_of(StoreId::Catalog);
+    }
+
+    /// The identity the catalog page's read asks as. A controlled run (a recording, a replay, a capture
+    /// without live screen inputs) asks plex.tv nothing, as Search's catalog lane and the Person page
+    /// do: it carries no credential, so the store emits no job and reads the title as unreachable.
+    fn catalog_input(&self) -> plx_data::watchlist::WatchlistInput {
+        let controlled = !self.retained.live_screen_inputs || plx_data::stores::tape::active();
+        if controlled {
+            plx_data::watchlist::WatchlistInput::new(Self::seated_profile(), None, "")
+        } else {
+            Self::watchlist_input()
+        }
+    }
+
+    /// [`Self::catalog_open`] without starting the job it emits: a test reads the outbox.
+    #[cfg(test)]
+    pub(crate) fn catalog_open_held_for_test(&mut self, hex: [u8; 12]) {
+        let input = self.catalog_input();
+        self.stores.catalog.open(hex, &input);
     }
 
     /// The catalog page went away (or the profile changed): forget the title. A reset emits no

@@ -321,6 +321,30 @@ fn the_catalog_page_loads_its_record_and_its_pill_flips_the_membership() {
     assert!(matches!(rig.stores.catalog.load, Load::Loading));
 }
 
+/// **A controlled run asks plex.tv nothing for a catalog page** (a recording, a replay, a capture
+/// without live screen inputs, as Search's catalog lane and the Person page): the page mounts, the
+/// catalog store opens the title with no credential, emits no job and reads the title as
+/// unreachable. The same open in a live run emits the read.
+#[test]
+fn a_controlled_run_emits_no_catalog_read() {
+    let _serial = plx_base::testlock::serial();
+    let script = Script::new(&[1]);
+    let (mut d, mut owner) = rig_over(&script);
+    let mut rig = owner.bridge();
+    let hex = [4u8; 12];
+    rig.retained.live_screen_inputs = false;
+    rig.catalog_open(hex);
+    assert!(!rig.stores.catalog.has_jobs(), "a controlled run emits no catalog job");
+    assert!(rig.stores.catalog.take_jobs().is_empty());
+    assert!(matches!(rig.stores.catalog.load, Load::Unreachable), "no credential: the page reads unreachable");
+    // the same open in a live run emits the read (taken here, so it is not run)
+    rig.retained.live_screen_inputs = true;
+    rig.stores.catalog = CatalogStore::with_io(Arc::new(Discover));
+    let _ = &mut d;
+    rig.catalog_open_held_for_test(hex);
+    assert!(rig.stores.catalog.has_jobs(), "a live run's open emits the read");
+}
+
 /// plex.tv refuses the write (offline, or a dev build without the stand-in): the face flips at the
 /// press and reverts when the answer comes. Nothing is said.
 #[test]
