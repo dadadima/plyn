@@ -276,6 +276,33 @@ pub struct HeroSet {
     pub trailer: bool,
     pub alt: bool,
     pub mark: PosterMark,
+    /// The page is about a title no server holds ([`HeroSet::CATALOG`]); `false` on every server page.
+    pub catalog: bool,
+}
+
+impl HeroSet {
+    /// **The row of the page of a title no server holds** (discussion #1659): the Watchlist control
+    /// alone, which [`hero_ctls`] draws as the primary pill (*Add to Watchlist* / *On Watchlist*) in
+    /// Play's place, since there is nothing to play, mark, pick or ask a server about. Every
+    /// enumeration of the row (the stops, the frames, the draw) reads [`HeroSet::catalog`].
+    pub const CATALOG: HeroSet = HeroSet {
+        delete: false,
+        play_trailer: false,
+        watchlist: true,
+        go_show: false,
+        version: false,
+        tracks: false,
+        restart: false,
+        trailer: false,
+        alt: false,
+        mark: PosterMark::None,
+        catalog: true,
+    };
+
+    /// Is this the row of a catalog page ([`Self::CATALOG`])?
+    pub fn is_catalog(self) -> bool {
+        self.catalog
+    }
 }
 
 /// How many round buttons follow Play/Resume. A page with more actions than this shows
@@ -352,6 +379,10 @@ pub fn overflow_ctls(set: HeroSet) -> ([HeroCtl; MAX_ACTIONS], usize) {
 /// sits after the round buttons and does not count.
 pub fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CTLS], usize) {
     let mut v = [HeroCtl::Play; MAX_CTLS];
+    if set.is_catalog() {
+        v[0] = HeroCtl::Watchlist;
+        return (v, 1);
+    }
     let mut n = 1;
     let (all, count) = actions(set);
     let (round, moved) = split_set(set, &all[..count]);
@@ -647,6 +678,24 @@ pub fn hero_pill_w(measure: &dyn Measure, has_restart: bool) -> f32 {
     plx_appkit::hero_layout::play_width(measure, hero_pill_label(has_restart))
 }
 
+/// The catalog page's pill label: what a press on it does ([`HeroSet::CATALOG`]). `Unknown` reads
+/// *Add to Watchlist*, since the add is idempotent.
+pub fn catalog_pill_label(m: Membership) -> &'static CStr {
+    match m {
+        Membership::On => plx_os::i18n::msg::watchlist_action_on_list_c(),
+        Membership::Off | Membership::Unknown => plx_os::i18n::msg::watchlist_action_add_c(),
+    }
+}
+
+/// The catalog page's pill width: the wider of its two faces, so the row does not move when the
+/// membership flips under a press or the list landing.
+pub fn catalog_pill_w(measure: &dyn Measure) -> f32 {
+    [Membership::Off, Membership::On]
+        .map(|m| plx_appkit::hero_layout::play_width(measure, catalog_pill_label(m)))
+        .into_iter()
+        .fold(0.0, f32::max)
+}
+
 pub fn alt_pill_w(measure: &dyn Measure) -> f32 {
     plx_appkit::hero_layout::pill_w(measure, alt_label(), theme::size::BODY, false, Some(ALT_ICON))
 }
@@ -655,6 +704,11 @@ pub fn alt_pill_w(measure: &dyn Measure) -> f32 {
 fn control_widths(set: HeroSet, cw: HeroWidths) -> ([f32; MAX_CTLS], usize) {
     let (v, n) = hero_ctls(set);
     let mut widths = [0.0f32; MAX_CTLS];
+    if set.is_catalog() {
+        // the one control is the primary pill, in Play's place
+        widths[0] = cw.pill;
+        return (widths, n);
+    }
     for (slot, c) in widths.iter_mut().zip(&v[..n]) {
         *slot = match c {
             HeroCtl::Play => cw.pill,
@@ -736,7 +790,7 @@ pub fn hero_widths(
     named_episode: bool,
 ) -> HeroWidths {
     HeroWidths {
-        pill: hero_pill_w(measure, has_restart),
+        pill: if set.is_catalog() { catalog_pill_w(measure) } else { hero_pill_w(measure, has_restart) },
         alt: alt_pill_w(measure),
         disc: disc_caps(measure, set, unfurl, named_episode),
     }
@@ -1227,7 +1281,7 @@ mod tests {
             restart,
             trailer,
             alt,
-            mark,
+            mark, catalog: false,
         }
     }
 
@@ -1714,7 +1768,7 @@ mod tests {
             restart: true,
             trailer: false,
             alt: false,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         let (controls, n) = hero_ctls(set);
         assert_eq!(
@@ -1735,7 +1789,7 @@ mod tests {
             restart: false,
             trailer: false,
             alt: false,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         let with = HeroSet {
             watchlist: true,
@@ -1763,7 +1817,7 @@ mod tests {
                     restart: true,
                     trailer,
                     alt,
-                    mark: PosterMark::InProgress,
+                    mark: PosterMark::InProgress, catalog: false,
                 };
                 let (controls, n) = hero_ctls(set);
                 assert!(controls[..n].iter().all(|ctl| matches!(
@@ -1901,7 +1955,7 @@ mod tests {
             restart: false,
             trailer: false,
             alt: false,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         let wide = HeroSet {
             delete: false,
@@ -1913,7 +1967,7 @@ mod tests {
             restart: true,
             trailer: false,
             alt: true,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         assert_eq!(ctl_at(compact, 1), Some(HeroCtl::Watchlist));
         assert_eq!(ctl_at(compact, 2), Some(HeroCtl::MarkWatched));
@@ -1935,7 +1989,7 @@ mod tests {
             restart: true,
             trailer: false,
             alt: true,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         let widths = HeroWidths {
             pill: 210.0,
@@ -2023,7 +2077,7 @@ mod tests {
             restart: true,
             trailer: false, // previews replaced the Trailer disc
             alt: true,
-            mark: PosterMark::InProgress,
+            mark: PosterMark::InProgress, catalog: false,
         };
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
@@ -2058,7 +2112,7 @@ mod tests {
             restart: true,
             trailer: true,
             alt: true,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         let caps = disc_caps(&measure, wide, [1.0; DISCS], true);
         let (_, n) = hero_ctls(wide);
@@ -2087,7 +2141,7 @@ mod tests {
             restart: false,
             trailer: true,
             alt: false,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         let caps = disc_caps(&measure, roomy, [1.0; DISCS], false);
         assert!(caps[1] > CD, "Trailer unfurls when the row has room");
@@ -2119,7 +2173,7 @@ mod tests {
             restart: true,
             trailer: true,
             alt: true,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         assert_eq!(disc_caps(&HugeMeasure, set, [1.0; DISCS], true), [CD; DISCS]);
     }
@@ -2164,7 +2218,7 @@ mod tests {
             restart: true,
             trailer: true,
             alt: true,
-            mark: PosterMark::InProgress,
+            mark: PosterMark::InProgress, catalog: false,
         };
         let (_, n) = hero_ctls(set);
         let last = hero_btn_rect_at(
@@ -2464,7 +2518,7 @@ mod tests {
             for version in [false, true] {
               for tracks in [false, true] {
                 for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
-                    let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, go_show: true };
+                    let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, catalog: false, go_show: true };
                     for language in SHIPPED {
                         let _guard = language_on_this_thread_for_test(language);
                         let mut unfurl = [0.0; DISCS];
@@ -2493,7 +2547,7 @@ mod tests {
                 if restart && version {
                     continue;
                 }
-                let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, go_show: false };
+                let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, catalog: false, go_show: false };
                 for language in SHIPPED {
                     let _guard = language_on_this_thread_for_test(language);
                     let mut unfurl = [0.0; DISCS];

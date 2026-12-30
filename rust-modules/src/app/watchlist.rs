@@ -271,6 +271,7 @@ impl Bridge<'_> {
         match out {
             CatalogOut::Add { hex } => self.watchlist_add(hex),
             CatalogOut::Remove { hex } => self.watchlist_press(hex, Intent::Remove),
+            CatalogOut::Reread { hex } => self.catalog_reread(hex),
         }
     }
 

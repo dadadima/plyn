@@ -1,0 +1,185 @@
+//! **The Detail page of a title no server holds** (discussion #1659): mounted by
+//! `DetailScreen::catalog_page`, read from the catalog store through [`super::Page`] (the test host
+//! publishes one, [`super::tests::set_test_catalog`]). What it must never do is ask a server: no
+//! metadata command, no view-state write, no play, no preview, no item menu, no server Detail.
+use super::tests::{clear, cx, set_test_catalog, step, test_store, TestCatalog, TestHost};
+use super::*;
+use plx_data::catalog::{CatalogStatus, Load, Membership};
+use plx_machine::machine::{Fx, Stamped};
+use plx_plex::plex::watchlist::{CatalogCredit, CatalogItem, CatalogPage, WatchItem, WatchKind};
+
+const HEX: &str = "0123456789abcdef01234567";
+
+fn hex() -> [u8; 12] {
+    plx_data::watchlist::decode_hex(HEX).unwrap()
+}
+
+/// A synthetic catalog record: two cast credits, a director, a coming date.
+fn record() -> plx_data::catalog::CatalogRecord {
+    let person = |name: &str, role: &str| CatalogCredit { name: name.into(), role: role.into(),
+        thumb: format!("https://image.example/{name}.jpg"), id: "0123456789abcdef0123abcd".into() };
+    let item = CatalogItem {
+        item: WatchItem { hex: HEX.into(), guid: format!("plex://movie/{HEX}"), kind: Some(WatchKind::Movie),
+            title: Some("Catalog Title".into()), year: Some(2027), originally_available: Some("2027-01-13".into()),
+            summary: Some("A summary.".into()), thumb: Some("https://image.example/poster.jpg".into()), ..Default::default() },
+        genres: vec!["Drama".into()],
+        page: CatalogPage {
+            art: Some("https://image.example/art.jpg".into()),
+            cast: vec![person("Lead", "Hero"), person("Second", "Sidekick")],
+            directors: vec![person("Dee", "")],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    plx_data::catalog::record_of(&item, Some("2026-12-30"))
+}
+
+fn publish(load: Load, membership: Membership) {
+    set_test_catalog(Some(TestCatalog { hex: hex(), load, tile: None, membership, art_server: None }));
+}
+
+fn page() -> DetailScreen {
+    super::tests::bare_held(ServerId::UNSET, HEX)
+}
+
+/// Every effect a server page could make that a catalog page must not.
+fn server_effect(e: &Stamped<TestHost>) -> Option<String> {
+    match &e.fx {
+        Fx::App(AppFx::Store(StoreId::Metadata, _)) => Some("a metadata command".into()),
+        Fx::App(AppFx::Store(StoreId::ViewState, _)) => Some("a view-state write".into()),
+        Fx::App(AppFx::Content(ContentReq::Play { .. })) => Some("play".into()),
+        Fx::App(AppFx::Content(ContentReq::PreviewStart { .. })) => Some("preview".into()),
+        Fx::App(AppFx::Content(ContentReq::ItemMenu)) => Some("item menu".into()),
+        Fx::App(AppFx::Content(ContentReq::Panel(_))) => Some("panel".into()),
+        Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Detail { sid, .. }) | ContentReq::Present(ContentArg::Detail { sid, .. })))
+            if !sid.is_set() => Some("a Detail with no server".into()),
+        Fx::App(AppFx::ItemMenu(_)) => Some("an item menu write".into()),
+        _ => None,
+    }
+}
+
+fn done() {
+    set_test_catalog(None);
+    clear();
+}
+
+/// **The address is the catalog id, the item is the catalog's**: with a server item in the
+/// metadata store, the catalog page reads the catalog record and nothing of the server's.
+#[test]
+fn the_catalog_page_reads_its_title_from_the_catalog() {
+    let _guard = plx_base::testlock::serial();
+    let server = plx_data::metadata::Detail { sid: ServerId::from_raw(0), rk: "42".into(), title: "Server".into(), ..Default::default() };
+    plx_data::metadata::set_current_for_test(test_store().state_mut(), Some(server));
+    publish(Load::Loaded(Box::new(record())), Membership::Off);
+    let screen = page();
+    assert_eq!(screen.catalog(), Some(hex()));
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let meta = Page::of(&cx(&measure, None));
+    let d = screen.detail(meta).expect("the catalog record");
+    assert_eq!((d.title.as_str(), d.sid), ("Catalog Title", ServerId::UNSET));
+    assert_eq!(d.cast.len(), 2, "the record's cast");
+    assert!(!screen.failed(meta));
+    publish(Load::Unreachable, Membership::Unknown);
+    let meta = Page::of(&cx(&measure, None));
+    assert!(screen.detail(meta).is_none() && screen.failed(meta), "a read that settled with nothing is the failed read-out");
+    done();
+}
+
+/// **One control, the Watchlist pill**: no Play, Restart, watched toggle, versions, tracks, Also
+/// available, More or Go to Show, whatever the record carries.
+#[test]
+fn the_catalog_page_row_is_the_watchlist_pill_alone() {
+    let _guard = plx_base::testlock::serial();
+    publish(Load::Loaded(Box::new(record())), Membership::Off);
+    let screen = page();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let set = screen.hero_set(Page::of(&cx(&measure, None)));
+    assert!(set.is_catalog());
+    let (ctls, n) = hero::hero_ctls(set);
+    assert_eq!(&ctls[..n], &[hero::HeroCtl::Watchlist]);
+    let stops = hero::Stops::default();
+    assert_eq!(hero::default_stop(set, stops), None, "the one stop writes, so the page never seats itself on it");
+    assert_eq!(hero::visible_ctls(set, stops).1, 1);
+    let server = super::tests::bare_held(ServerId::from_raw(0), "42");
+    assert!(!server.hero_set(Page::of(&cx(&measure, None))).is_catalog(), "a server page's row is never the catalog row");
+    done();
+}
+
+/// **The pill writes the membership by catalog id**, the request the catalog page always made
+/// (`AppFx::Catalog`): Add on an outline face, Remove on the filled one, nothing before the record
+/// has landed.
+#[test]
+fn the_pill_writes_the_membership_and_reads_its_face_from_the_watchlist() {
+    let _guard = plx_base::testlock::serial();
+    let writes = |m: Membership| {
+        publish(Load::Loaded(Box::new(record())), m);
+        let mut screen = page();
+        screen.set_watchlist(m);
+        let (_, out) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_WATCHLIST), Some(hero::ELEM_WATCHLIST));
+        out.iter().filter_map(|e| match &e.fx { Fx::App(AppFx::Catalog(w)) => Some(*w), _ => None }).collect::<Vec<_>>()
+    };
+    use crate::registry::CatalogOut;
+    assert_eq!(writes(Membership::Off), [CatalogOut::Add { hex: hex() }]);
+    assert_eq!(writes(Membership::Unknown), [CatalogOut::Add { hex: hex() }], "the add is idempotent");
+    assert_eq!(writes(Membership::On), [CatalogOut::Remove { hex: hex() }]);
+    publish(Load::Loading, Membership::Off);
+    let mut screen = page();
+    let (_, out) = step(&mut screen, &ScreenEvent::Activate(hero::ELEM_WATCHLIST), Some(hero::ELEM_WATCHLIST));
+    assert!(!out.iter().any(|e| matches!(e.fx, Fx::App(AppFx::Catalog(_)))), "no record, no write");
+    assert_eq!(hero::catalog_pill_label(Membership::On).to_str().unwrap(), plx_os::i18n::msg::watchlist_action_on_list());
+    done();
+}
+
+/// **A catalog page asks no server anything**, over a whole life: mount, enter, ticks, every hero
+/// press, *Try again*, closing and teardown.
+#[test]
+fn a_catalog_page_never_asks_a_server() {
+    let _guard = plx_base::testlock::serial();
+    for load in [Load::Loading, Load::Loaded(Box::new(record())), Load::NotFound, Load::Unreachable] {
+        publish(load.clone(), Membership::Off);
+        let mut screen = page();
+        let mut seen = Vec::new();
+        let mut run = |screen: &mut DetailScreen, ev: ScreenEvent<TestHost>, focus: Option<u32>| {
+            let (_, out) = step(screen, &ev, focus);
+            seen.extend(out.iter().filter_map(server_effect));
+        };
+        run(&mut screen, ScreenEvent::Mount, None);
+        run(&mut screen, ScreenEvent::Enter(plx_ui::screen::Enter::Fresh { focus: plx_ui::screen::FocusTarget::ContainerGroup(plx_machine::machine::GroupId(0)) }), None);
+        for ms in 0..240 {
+            run(&mut screen, ScreenEvent::Tick(plx_machine::machine::Tick { ms: ms * 16, dt_us: 16_667 }), Some(hero::ELEM_WATCHLIST));
+        }
+        for ctl in [hero::HeroCtl::Play, hero::HeroCtl::Restart, hero::HeroCtl::Trailer, hero::HeroCtl::MarkWatched,
+                    hero::HeroCtl::MarkUnwatched, hero::HeroCtl::Version, hero::HeroCtl::AudioSubtitles,
+                    hero::HeroCtl::More, hero::HeroCtl::GoToShow, hero::HeroCtl::Alt] {
+            run(&mut screen, ScreenEvent::Activate(ctl.elem()), Some(ctl.elem()));
+        }
+        run(&mut screen, ScreenEvent::Activate(failed::RETRY_ELEM), Some(failed::RETRY_ELEM));
+        run(&mut screen, ScreenEvent::Closing, None);
+        run(&mut screen, ScreenEvent::Unmount, None);
+        assert!(seen.is_empty(), "{load:?}: {seen:?}");
+    }
+    done();
+}
+
+/// ***Try again* on a catalog page reads the record again** (`CatalogOut::Reread`), not a server.
+#[test]
+fn try_again_on_a_catalog_page_reads_the_record_again() {
+    let _guard = plx_base::testlock::serial();
+    publish(Load::Unreachable, Membership::Unknown);
+    let mut screen = page();
+    let (_, out) = step(&mut screen, &ScreenEvent::Activate(failed::RETRY_ELEM), Some(failed::RETRY_ELEM));
+    assert!(out.iter().any(|e| matches!(e.fx, Fx::App(AppFx::Catalog(crate::registry::CatalogOut::Reread { hex: h })) if h == hex())));
+    done();
+}
+
+/// **The status the catalog reports** (the tile's, else the record's date rule): a dated title
+/// still ahead is coming, one past it is on no server.
+#[test]
+fn the_status_follows_the_tile_and_else_the_date() {
+    let _guard = plx_base::testlock::serial();
+    let load = Load::Loaded(Box::new(record()));
+    let view = |tile| plx_data::catalog::CatalogView { hex: Some(hex()), load: &load, tile, membership: Membership::Off, art_server: None };
+    assert_eq!(view(None).status(&hex()), CatalogStatus::ComingSoon, "2027-01-13 is after 2026-12-30");
+    assert_eq!(view(Some(CatalogStatus::ServerOffline)).status(&hex()), CatalogStatus::ServerOffline, "the tile wins");
+    done();
+}

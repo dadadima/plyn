@@ -772,6 +772,17 @@ pub struct HeroDelete {
 }
 
 pub use crate::detail::{hero_face, HeroCtl};
+/// What a press on a catalog title's Watchlist pill asks for (`AppFx::Catalog`), for the Detail
+/// page of a title no server holds; the catalog module's rule, reached through the registry because
+/// a screen may not name a sibling (`ci/check-deps.sh`'s `sibling` gate).
+pub fn catalog_press(m: plx_data::catalog::Membership, hex: [u8; 12]) -> crate::catalog::CatalogOut {
+    crate::catalog::press_out(m.into(), hex)
+}
+/// *Try again* on the Detail page of a title whose catalog read settled with nothing.
+pub fn catalog_reread(hex: [u8; 12]) -> crate::catalog::CatalogOut {
+    crate::catalog::CatalogOut::Reread { hex }
+}
+pub use crate::catalog::CatalogOut;
 
 /// **Identity, not contents.** `PmsMovie` is a wire DTO with no `PartialEq` of its own, and one
 /// derived over its forty-odd fields would be the wrong question anyway: two menus are the same

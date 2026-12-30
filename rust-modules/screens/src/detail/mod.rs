@@ -31,6 +31,9 @@ mod geometry_tests;
 mod identity_tests;
 #[cfg(test)]
 mod placeholder_tests;
+#[cfg(test)]
+#[path = "catalog_tests.rs"]
+mod catalog_page_tests;
 
 use plx_data::metadata::{Detail, Extra, Spot};
 use crate::registry::{key_cap, unlive_excess, EvictOrder, PlayIntent};
@@ -2514,7 +2517,9 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
                     || refresh == DetailRefreshPhase::None
                         && request_status != Some(true)
                         && (fresh_open || self.detail(meta).is_none());
-                if request && refresh == DetailRefreshPhase::None {
+                // A catalog page's read is the catalog store's (the app opens it on mount): it
+                // asks the metadata store for nothing.
+                if request && refresh == DetailRefreshPhase::None && self.catalog().is_none() {
                     fx.push(Fx::App(AppFx::Store(
                         StoreId::Metadata,
                         StoreCmd::Metadata(MetadataCmd::RequestDetail {
@@ -2838,10 +2843,13 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
             // slot: its body keeps drawing it for the close fade.
             ScreenEvent::Closing => {
                 self.withdrawn = true;
-                fx.push(Fx::App(AppFx::Store(
-                    StoreId::Metadata,
-                    StoreCmd::Metadata(MetadataCmd::Withdraw { sid: self.sid, rk: self.rk.clone() }),
-                )));
+                // A catalog page holds no metadata request to withdraw.
+                if self.catalog().is_none() {
+                    fx.push(Fx::App(AppFx::Store(
+                        StoreId::Metadata,
+                        StoreCmd::Metadata(MetadataCmd::Withdraw { sid: self.sid, rk: self.rk.clone() }),
+                    )));
+                }
                 Handled::Yes
             }
             ScreenEvent::WillLeave(Leave::ForGood) | ScreenEvent::Unmount => {
@@ -2863,7 +2871,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
                 // field. One teardown, one `ClearItem`, even though §3.4 delivers this arm twice.
                 // A page that withdrew at dismissal sends nothing if its address is awaited again:
                 // see `withdrawn`.
-                if !self.teardown_cleared {
+                if !self.teardown_cleared && self.catalog().is_none() {
                     self.teardown_cleared = true;
                     let reasked = self.withdrawn
                         && meta.detail_request_status(self.sid, &self.rk).is_some();
@@ -3647,6 +3655,20 @@ impl DetailScreen {
             let fill = self.ctl_pop.focus(i);
             let scale = self.ctl_pop.scale(i, cx.press);
             match ctl {
+                // The catalog page's one control is the Watchlist write as the primary pill, in
+                // Play's place, wearing the bookmark the disc would (discussion #1659).
+                hero::HeroCtl::Watchlist if set.is_catalog() => {
+                    // The pill's face is the membership's at rest (the disc's flip is a disc's).
+                    let on = self.watchlist.membership() == plx_data::catalog::Membership::On;
+                    let face = plx_appkit::watchlist_disc::paint(if on { 1.0 } else { 0.0 }).0;
+                    Button::new(hero::catalog_pill_label(self.watchlist.membership()).as_ptr(), theme::size::BODY, rect)
+                        .icon(face)
+                        .focus_mix(fill)
+                        .palette(palette)
+                        .ground(ground)
+                        .scale(scale)
+                        .draw(&Env::inert(), p)
+                }
                 hero::HeroCtl::Play => Button::new(
                     hero::hero_pill_label(set.restart).as_ptr(),
                     theme::size::BODY,
@@ -4967,6 +4989,10 @@ impl DetailScreen {
 
     fn hero_set<'p>(&self, meta: impl Into<Page<'p>>) -> hero::HeroSet {
         let meta: Page<'p> = meta.into();
+        // A title no server holds has one control, the Watchlist pill (discussion #1659).
+        if self.catalog().is_some() {
+            return hero::HeroSet::CATALOG;
+        }
         let (restart, mark) = self
             .detail(meta)
             .map(|d| {
@@ -4992,6 +5018,7 @@ impl DetailScreen {
             alt: self.alt_available(meta),
             mark,
             watchlist: self.detail(meta).is_some_and(|d| plx_plex::plex::catalog_hex_of_guid(&d.guid).is_some()),
+            catalog: false,
         }
     }
 
@@ -5157,6 +5184,13 @@ impl DetailScreen {
     /// the retry's landing must not leave focus there any more than a first open's does.
     fn retry<H: ContentLike>(&mut self, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
         self.provisional = !H::screen_inputs(cx).can_play();
+        // A catalog page's read is the catalog store's: *Try again* asks the app to read the record
+        // again (`CatalogOut::Reread`), and no server is asked.
+        if let Some(hex) = self.catalog() {
+            fx.push(Fx::App(AppFx::Catalog(crate::registry::catalog_reread(hex))));
+            fx.invalidate(Provenance::Input);
+            return;
+        }
         fx.push(Fx::App(AppFx::Store(
             StoreId::Metadata,
             StoreCmd::Metadata(MetadataCmd::RequestDetail { sid: self.sid, rk: self.rk.clone() }),
@@ -5177,6 +5211,9 @@ impl DetailScreen {
         // disabled, own no focus stop (`hero::focusable`), and a press that reaches them anyway (a
         // by-id press, a stale click) does nothing.
         if ctl.starts_playback() && !H::screen_inputs(cx).can_play() { return; }
+        // A catalog page's row is its Watchlist pill alone (`HeroSet::CATALOG`): a press that reaches
+        // another control anyway (a by-id press, a stale click) names something the page has not got.
+        if self.catalog().is_some() && ctl != hero::HeroCtl::Watchlist { return; }
         match ctl {
             hero::HeroCtl::Play => {
                 self.play_hero(false, None, fx, meta);
@@ -5255,6 +5292,15 @@ impl DetailScreen {
             // `WatchlistRemove`), identity captured here. The app queues it on the Watchlist store,
             // which flips the face at once through the intent ledger and reverts it if plex.tv
             // refuses. An item with no `plex://movie|show` guid (an episode) presses nothing.
+            // The catalog page's pill writes the membership by the title's catalog id, the request
+            // the catalog page always made (`AppFx::Catalog`): the app queues it on the Watchlist
+            // store, which flips the face at once and reverts it if plex.tv refuses.
+            hero::HeroCtl::Watchlist if self.catalog().is_some() => {
+                if let (Some(hex), Some(_)) = (self.catalog(), self.detail(meta)) {
+                    self.watchlist.press();
+                    fx.push(Fx::App(AppFx::Catalog(crate::registry::catalog_press(self.watchlist.membership(), hex))));
+                }
+            }
             hero::HeroCtl::Watchlist => {
                 if let Some(d) = self.detail(meta) {
                     if let Some(act) = hero::press(&d.guid, self.watchlist.membership()).filter(|_| self.watchlist_hex.is_some()) {

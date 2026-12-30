@@ -168,6 +168,9 @@ pub enum CatalogOut {
     Add { hex: [u8; 12] },
     /// The pill on its filled face: take it off.
     Remove { hex: [u8; 12] },
+    /// *Try again* on the Detail page of a title whose catalog read settled with nothing: read the
+    /// record again (`Bridge::catalog_reread`). No server is asked.
+    Reread { hex: [u8; 12] },
 }
 
 // ---- the pure decisions (host-testable without a frame) ------------------------------------------
