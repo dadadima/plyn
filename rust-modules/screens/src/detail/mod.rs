@@ -2572,7 +2572,12 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
             }
             ScreenEvent::StoreChanged(ord, _) => {
                 self.layout.set(None);
-                if *ord == StoreId::Metadata.ord() {
+                // A catalog page's title lands from the catalog store, not the metadata store
+                // (`Page`): its landing must intern the cards' keys the same way, or the record's
+                // Cast & Crew is drawn with no key to focus and DOWN from the pill goes nowhere.
+                let landing = *ord == StoreId::Metadata.ord()
+                    || (*ord == StoreId::Catalog.ord() && self.catalog().is_some());
+                if landing {
                     // A landing is the answer to the page the shelf asked for; a page the store
                     // never answered leaves no landing, so focus moving below lets go as well.
                     self.related.reset_page_requests();

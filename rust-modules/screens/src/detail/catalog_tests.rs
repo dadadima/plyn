@@ -367,3 +367,42 @@ fn the_catalog_page_projects_its_pill_by_the_titles_catalog_id() {
     assert!(!catalog_page_conforms().is_empty());
 }
 
+
+/// **DOWN from the pill reaches Cast & Crew once the catalog record lands.** A catalog page's title
+/// lands from the catalog store, so that store's notice must intern the cast cards' keys the way a
+/// metadata landing interns a server page's; before, the shelf was drawn with no key to focus and
+/// DOWN from the pill went nowhere (seen on the simulator). Driven by the page's own
+/// `StoreChanged`, not by a test helper that syncs the keys itself.
+#[test]
+fn down_from_the_catalog_pill_reaches_the_cast_after_the_record_lands() {
+    use plx_ui::focus::{FocusEngine, Outcome};
+    let _guard = plx_base::testlock::serial();
+    publish(Load::Loading, Membership::Off);
+    let mut screen = page();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    publish(Load::Loaded(Box::new(record())), Membership::Off);
+    let landing = ScreenEvent::StoreChanged(plx_data::stores::StoreId::Catalog.ord(), 1);
+    {
+        let c = cx(&measure, None);
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        let mut fx = plx_machine::machine::Effects::new(&mut out, plx_machine::machine::MachineId::Instance(plx_machine::machine::InstanceId(1)), &mut present);
+        Machine::<TestHost>::step(&mut screen, &landing, &c, &mut fx);
+    }
+    let owner = plx_machine::machine::InputOwner::Entry(EntryId(7));
+    let mut engine = FocusEngine::new();
+    let key = |elem| FocusKey { entry: EntryId(7), elem };
+    engine.set(owner, key(hero::HeroCtl::Watchlist.elem()), Some(hero::HERO_GROUP), By::Restore);
+    let context = Cx { focus: engine.read(owner), ..cx(&measure, None) };
+    let mut links = Vec::new();
+    Screen::<TestHost>::links(&screen, &mut links);
+    match engine.move_dir(owner, &screen, &links, Dir::Down, &context) {
+        Outcome::Moved { to, .. } => {
+            let page = super::source::Page::of::<TestHost>(&context);
+            assert!(matches!(screen.locate(to.elem, page), Some(Located::Cast(0))), "DOWN lands on the first cast card");
+            assert_eq!(Focusable::<TestHost>::group_of(&screen, &to.elem, &context), Some(cast::CAST_GROUP));
+        }
+        other => panic!("DOWN from the pill must reach Cast & Crew, got {other:?}"),
+    }
+    done();
+}
