@@ -6716,7 +6716,7 @@ fn draw_backdrop_keeps_hero_shade_active_over_opener_blur() {
     {
         let _d = backdrop::discover(without_blur.clone());
         let f = DrawFrame::new(&c, plx_ui::Painter::root());
-        screen.draw_backdrop(&f, Some(&item), preview, meta);
+        screen.draw_backdrop(&f, Some(&item), preview, meta.into());
     }
     assert_eq!(
         without_blur.borrow().paints.len(),
@@ -6729,7 +6729,7 @@ fn draw_backdrop_keeps_hero_shade_active_over_opener_blur() {
         let _d = backdrop::discover(with_blur.clone());
         let mut f = DrawFrame::new(&c, plx_ui::Painter::root());
         f.opener_blur = Some(OpenerBlur { tex: 42, w: 20.0, h: 30.0, dim: 0.48 });
-        screen.draw_backdrop(&f, Some(&item), preview, meta);
+        screen.draw_backdrop(&f, Some(&item), preview, meta.into());
     }
     assert!(
         with_blur.borrow().paints.len() > 1,
