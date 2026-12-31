@@ -824,3 +824,15 @@ budget at load), checked with `tools/plxnative-rec check` and installed with `pl
 frames, every difference counter zero); the four historical fixtures keep their expected refusal. The pins
 (`tools/plxnative-rec` and `.claude/hooks/outbound-guard.py` `CURRENT_FP`, `tests/test_harness.py`,
 `tests/test_replay_fixtures.py`) and the SHA-256 digests moved with it. `docs/ui-replay-v13-anchor.md` has the record.
+
+A catalog title's About sheet (#1952 review: the About card on a catalog page opens `AppArg::CatalogAbout`, the
+About panel over the catalog store's record) added a variant to `ARG_SHAPE`, which moved `SCREEN_SHAPES_PIN`
+(`0x31be_2252_de31_3b7b` -> `0x073a_75cd_cf49_f0fc`) and the current V13 producer fingerprint
+(`16580793186604896088` -> `16142053997024491485`). Both current anchors were observed refused and recorded
+afresh on the 120 Hz macOS display (`tests/focusfp.sh --rec --only 12` and `--only 13`, both at `FOCUS_STEP=0.35
+FOCUS_SETTLE=0.6 FOCUS_BOOT_SETTLE=0.6`: flow 12's default-cadence take, 1843 frames, was refused at load like
+flow 13's last time), checked with `tools/plxnative-rec check` and installed with `plxnative-rec rerecord`,
+`anchor: true` preserved. `tests/replay_fixtures.py` replays them SAME in Targets and Resolve (1127 and 1431
+frames, every difference counter zero); the four historical fixtures keep their expected refusal. The pins
+(`tools/plxnative-rec` and `.claude/hooks/outbound-guard.py` `CURRENT_FP`, `tests/test_harness.py`,
+`tests/test_replay_fixtures.py`) and the SHA-256 digests moved with it. `docs/ui-replay-v13-anchor.md` has the record.

@@ -463,15 +463,15 @@ class ReplayFixtures(unittest.TestCase):
         """Actual CLI and actual guard, without executing any outbound operation."""
         source = os.path.join(self.FIXTURES, 'v13-owned-input-content')
         expected = {
-            'manifest.json': '8332999cf31bbc34fe492a0c07ffcf05d5a2d24c669471052f069533dd8b54a0',
-            'rec-0000.jsonl': '2dd4e15ce5446f4fa3338a48f98f4cdeb8f86711f04ef9cd71d92a14a0905029',
+            'manifest.json': '59092c835e14cd8dce1517787b3a224529ccda900c6840cc2910f8e3bc1a6d82',
+            'rec-0000.jsonl': '218831cb565a723c4be176fe512a93d7babf012233f4696b8ba26e397caf790f',
         }
         for name, digest in expected.items():
             with open(os.path.join(source, name), 'rb') as f:
                 self.assertEqual(hashlib.sha256(f.read()).hexdigest(), digest)
         with open(os.path.join(source, 'manifest.json'), encoding='utf-8') as f:
             original = json.load(f)
-        self.assertEqual((original['schema'], original['state_fp']), (3, 16580793186604896088))
+        self.assertEqual((original['schema'], original['state_fp']), (3, 16142053997024491485))
         with tempfile.TemporaryDirectory() as root:
             subprocess.run(['git', 'init', '-q', root], check=True)
             fixtures = os.path.join(root, 'tests', 'fixtures', 'replay')
@@ -708,8 +708,8 @@ class ReplayFixtures(unittest.TestCase):
             '6-settings-family': 4239819007634745513,
             '12-filmography-detail-return': 4239819007634745513,
             '12-filmography-detail-return-current': 13512213413816145485,
-            'v13-owned-input-content': 16580793186604896088,
-            '13-by-id-filmography': 16580793186604896088,
+            'v13-owned-input-content': 16142053997024491485,
+            '13-by-id-filmography': 16142053997024491485,
         })
 
     def _tool(self, *args):
