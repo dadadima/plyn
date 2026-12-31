@@ -1783,6 +1783,13 @@ impl<H: AppLike<Memory = PageMemory> + ScreenInputsLike> ContentLike for H {}
 /// A host publishing the Person model borrowed from its concrete store owner for this frame.
 pub trait PersonLike: AppLike + ScreenInputsLike + Sized {
     fn person<'a>(cx: &Cx<'a, Self>) -> plx_data::person::PersonView<'a>;
+    /// The reachable server whose photo transcoder renders the absolute image URLs of a person
+    /// opened from a catalog title's cast, which names no server (discussion #1659): the one the
+    /// catalog page's own images use (`CatalogView::art_server`). PROVIDED, defaulting to `None` like
+    /// [`MetadataLike::catalog`]: such a page then draws no photo, and never asks with `UNSET`.
+    fn art_server(_cx: &Cx<'_, Self>) -> Option<plx_plex::plex::ServerId> {
+        None
+    }
 }
 
 pub trait CollectionLike: AppLike + ScreenInputsLike + Sized {
@@ -1947,6 +1954,38 @@ pub enum DetailRefreshPhase {
     None,
     Deferred,
     Requested,
+}
+
+/// TEST ONLY: an image source that records what each request named, and the art server a test host
+/// answers [`PersonLike::art_server`] with. Shared by the Person page's and the Filmography's
+/// catalog-photo tests, which may not name each other (`ci/check-deps.sh`, sibling rule).
+#[cfg(test)]
+pub(crate) mod art_spy {
+    use plx_plex::plex::ServerId;
+
+    thread_local! {
+        /// The host's art server, as the catalog view would hand it (`PersonLike::art_server`); the Person
+        /// and Filmography test hosts read it.
+        pub(crate) static ART_SERVER: std::cell::Cell<Option<ServerId>> = const { std::cell::Cell::new(None) };
+        /// Every `(server, path)` an image request named, recorded by [`ArtSpy`].
+        pub(crate) static PROBED: std::cell::RefCell<Vec<(u16, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// An image source that answers nothing and records what each request named.
+    pub(crate) struct ArtSpy;
+    impl plx_ui::tex::Source for ArtSpy {
+        fn probe(&self, srv: u16, path: &str, _: i32, _: i32, _: bool, _: Option<plx_ui::art_fit::Derive>) -> Option<plx_machine::machine::PosterKey> {
+            PROBED.with(|p| p.borrow_mut().push((srv, path.into())));
+            None
+        }
+        fn warm(&self, _: u16, _: &str, _: i32, _: i32, _: bool, _: Option<plx_ui::art_fit::Derive>) -> plx_ui::tex::Warm {
+            plx_ui::tex::Warm::Known
+        }
+        fn logo(&self, _: u16, _: &str) -> Option<plx_machine::machine::PosterKey> { None }
+        fn logo_warm(&self, _: u16, _: &str) -> plx_ui::tex::Warm { plx_ui::tex::Warm::Known }
+        fn unresident(&self, _: plx_machine::machine::PosterKey, _: bool) {}
+        fn idle(&self) -> bool { true }
+    }
 }
 
 /// Explicit offline screen-host capture; the production machine has no registry fallback.

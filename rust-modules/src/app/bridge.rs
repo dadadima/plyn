@@ -398,6 +398,7 @@ impl plx_screens::registry::LibraryLike for AppHost {
 
 impl plx_screens::registry::PersonLike for AppHost {
     fn person<'a>(cx: &Cx<'a, Self>) -> plx_data::person::PersonView<'a> { cx.views.person }
+    fn art_server(cx: &Cx<'_, Self>) -> Option<plx_plex::plex::ServerId> { cx.views.catalog.art_server }
 }
 
 impl plx_screens::registry::MetadataLike for AppHost {
