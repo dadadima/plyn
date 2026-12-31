@@ -213,15 +213,22 @@ pub fn catalog_detail(hex: &str, guid: &str, record: &CatalogRecord) -> Detail {
     } else {
         format!("plex://{}/{hex}", if is_show { "show" } else { "movie" })
     };
-    let person = |c: &plx_plex::plex::watchlist::CatalogCredit| (c.name.clone(), c.thumb.clone(), c.id.clone());
-    let directors: Vec<_> = page.directors.iter().map(person).collect();
-    let writers: Vec<_> = page.writers.iter().map(person).collect();
-    let mut seen_directors: Vec<String> = Vec::new();
-    for (name, ..) in &directors {
-        if !seen_directors.iter().any(|d| d == name) {
-            seen_directors.push(name.clone());
-        }
-    }
+    // The record's credits as the tags a server item's arrive as, so the cast, the "Directed by"
+    // names and the crew fold are the server item's own (`metadata::cast_of`, `dedup_tags`,
+    // `crew_of`). The discover person id is plex.tv's person guid, a server tag's `tagKey`.
+    let tags = |credits: &[plx_plex::plex::watchlist::CatalogCredit]| -> Vec<plx_plex::plex::Tag> {
+        credits
+            .iter()
+            .map(|c| plx_plex::plex::Tag {
+                tag: c.name.clone(),
+                role: c.role.clone(),
+                thumb: c.thumb.clone(),
+                tag_key: c.id.clone(),
+                ..Default::default()
+            })
+            .collect()
+    };
+    let (cast, directors, writers) = (tags(&page.cast), tags(&page.directors), tags(&page.writers));
     Detail {
         sid: plx_plex::plex::ServerId::UNSET,
         rk: hex.to_owned(),
@@ -239,15 +246,9 @@ pub fn catalog_detail(hex: &str, guid: &str, record: &CatalogRecord) -> Detail {
         art: page.art.clone().unwrap_or_else(|| record.art_url.clone()),
         thumb: record.art_url.clone(),
         genres: record.genres.clone(),
-        cast: page.cast.iter().map(|c| crate::metadata::Cast {
-            tag: c.name.clone(),
-            role: c.role.clone(),
-            thumb: c.thumb.clone(),
-            id: 0,
-            tag_key: c.id.clone(),
-        }).collect(),
-        directors: seen_directors,
-        crew: crate::metadata::catalog_crew(&directors, &writers),
+        cast: crate::metadata::cast_of(&cast),
+        directors: crate::metadata::dedup_tags(&directors),
+        crew: crate::metadata::crew_of(&directors, &writers),
         ratings: crate::metadata::ratings_of(&page.ratings),
         ..Detail::default()
     }

@@ -630,3 +630,41 @@ fn the_record_is_a_detail_with_no_server_and_the_records_credits() {
     let show = record_of(&show, None).detail;
     assert_eq!((show.is_show, show.kind.as_str(), show.guid), (true, "show", format!("plex://show/{HEX}")), "a guid from the id");
 }
+
+/// **A catalog page's credits fold by the server item's rules** (#1952 review): the record's
+/// credits become the tags a server item's arrive as, and the cast, the "Directed by" names and
+/// the crew shelf come out of the server item's own functions. The nameless and the repeated
+/// director are where the page's earlier copy of the fold had already drifted: it let the blank
+/// name into "Directed by".
+#[test]
+fn a_catalog_pages_credits_fold_by_the_server_items_rules() {
+    use plx_plex::plex::watchlist::CatalogCredit;
+    let credit = |name: &str, role: &str, id: &str| CatalogCredit {
+        name: name.into(),
+        role: role.into(),
+        thumb: format!("https://example.invalid/{id}.jpg"),
+        id: id.into(),
+    };
+    let mut it = item("Credits", Some("2026-03-12"));
+    it.page.cast = vec![credit("Ann Actor", "Lead", "a1"), credit("Bo Actor", "", "b2")];
+    it.page.directors = vec![credit("Jane Doe", "", "d1"), credit("", "", "d0"), credit("Jane Doe", "", "d1")];
+    it.page.writers = vec![credit("Jane Doe", "", "d1"), credit("Sam Scribe", "", "w2")];
+    let d = catalog_detail(HEX, &it.item.guid, &record_of(&it, Some("2026-10-15")));
+
+    assert_eq!(d.directors, ["Jane Doe"], "blanks and repeats are dropped, as a server item's are");
+    let crew: Vec<(&str, &str, &str)> = d.crew.iter().map(|c| (c.tag.as_str(), c.role.as_str(), c.tag_key.as_str())).collect();
+    assert_eq!(crew, [("Jane Doe", "Director, Writer", "d1"), ("Sam Scribe", "Writer", "w2")]);
+    let cast: Vec<(&str, &str, &str, i64)> = d.cast.iter().map(|c| (c.tag.as_str(), c.role.as_str(), c.tag_key.as_str(), c.id)).collect();
+    assert_eq!(cast, [("Ann Actor", "Lead", "a1", 0), ("Bo Actor", "", "b2", 0)], "the discover id is the person guid, no server id");
+    assert_eq!(d.cast[0].thumb, "https://example.invalid/a1.jpg");
+
+    // and the same people as a server item's tags give the same three lists
+    let tags = |cs: &[CatalogCredit]| -> Vec<plx_plex::plex::Tag> {
+        cs.iter().map(|c| plx_plex::plex::Tag { tag: c.name.clone(), role: c.role.clone(), thumb: c.thumb.clone(), tag_key: c.id.clone(), ..Default::default() }).collect()
+    };
+    let (role, director, writer) = (tags(&it.page.cast), tags(&it.page.directors), tags(&it.page.writers));
+    let names = |cs: &[crate::metadata::Cast]| cs.iter().map(|c| (c.tag.clone(), c.role.clone(), c.tag_key.clone())).collect::<Vec<_>>();
+    assert_eq!(names(&d.cast), names(&crate::metadata::cast_of(&role)));
+    assert_eq!(d.directors, crate::metadata::dedup_tags(&director));
+    assert_eq!(names(&d.crew), names(&crate::metadata::crew_of(&director, &writer)));
+}

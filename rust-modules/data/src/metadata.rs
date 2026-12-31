@@ -2641,17 +2641,7 @@ fn fetch_detail(client: &'static plx_plex::plex::Client, sid: plx_plex::plex::Se
         has_blur: blur.is_some(),
         genres: it.genre.iter().map(|t| t.tag.clone()).collect(),
         countries: it.country.iter().map(|t| t.tag.clone()).collect(),
-        cast: it
-            .role
-            .iter()
-            .map(|r| Cast {
-                tag: r.tag.clone(),
-                role: r.role.clone(),
-                thumb: r.thumb.clone(),
-                id: r.id,
-                tag_key: r.tag_key.clone(),
-            })
-            .collect(),
+        cast: cast_of(&it.role),
         // deduped like the shelf below it: a repeated Director[] row would otherwise read
         // "Directed by Jane Doe, Jane Doe"
         directors: dedup_tags(&it.director),
@@ -2688,8 +2678,9 @@ fn fetch_detail(client: &'static plx_plex::plex::Client, sid: plx_plex::plex::Se
 /// attribute, and (verified live) no `role` either, so this is where the sub-caption comes from.
 const CREW_JOBS: [CrewRole; 2] = [CrewRole::Director, CrewRole::Writer];
 
-/// The named tags of one crew array, in server order, without the blanks or the repeats.
-fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
+/// The named tags of one crew array, in server order, without the blanks or the repeats. Also the
+/// "Directed by" names of a catalog page (`catalog::catalog_detail`), whose credits arrive as tags.
+pub(crate) fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in tags.iter().filter(|t| !t.tag.is_empty()) {
         if !out.iter().any(|s| s == &t.tag) {
@@ -2699,25 +2690,28 @@ fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
     out
 }
 
-/// [`crew_credits`] over a discover record's `Director[]` and `Writer[]` (`(name, thumb, person id)`
-/// each): the catalog page of a title no server holds folds its crew by the same rule a server
-/// item's is, so the shelf and the hero's "Directed by" read the same.
-pub fn catalog_crew(directors: &[(String, String, String)], writers: &[(String, String, String)]) -> Vec<Cast> {
-    let mut out: Vec<Cast> = Vec::new();
-    for (role, list) in CREW_JOBS.iter().zip([directors, writers]) {
-        let job = role.key();
-        for (name, thumb, id) in list.iter().filter(|(name, ..)| !name.is_empty()) {
-            match out.iter_mut().find(|c| &c.tag == name) {
-                Some(c) if !c.role.ends_with(job) => c.role = CrewRole::DirectorWriter.key().to_string(),
-                Some(_) => {}
-                None => out.push(Cast { tag: name.clone(), role: job.to_string(), thumb: thumb.clone(), id: 0, tag_key: id.clone() }),
-            }
-        }
-    }
-    out
+/// A `Role[]` array as the Cast & Crew shelf's actor credits, in server order. Also a catalog page's
+/// cast (`catalog::catalog_detail`), whose credits arrive as tags.
+pub(crate) fn cast_of(roles: &[plx_plex::plex::Tag]) -> Vec<Cast> {
+    roles
+        .iter()
+        .map(|r| Cast {
+            tag: r.tag.clone(),
+            role: r.role.clone(),
+            thumb: r.thumb.clone(),
+            id: r.id,
+            tag_key: r.tag_key.clone(),
+        })
+        .collect()
 }
 
-/// Fold `Director[]` + `Writer[]` into the credits the Cast & Crew shelf draws after the actors.
+/// [`crew_of`] over a server item's own `Director[]` and `Writer[]`.
+fn crew_credits(it: &plx_plex::plex::Metadata) -> Vec<Cast> {
+    crew_of(&it.director, &it.writer)
+}
+
+/// Fold `Director[]` + `Writer[]` into the credits the Cast & Crew shelf draws after the actors:
+/// a server item's ([`crew_credits`]) and a catalog page's (`catalog::catalog_detail`), one rule.
 ///
 /// One person credited twice collapses into ONE tile: two identical headshots side by side read as
 /// a duplication bug, not as two credits. Across the arrays that means the writer-director's tile
@@ -2725,9 +2719,9 @@ pub fn catalog_crew(directors: &[(String, String, String)], writers: &[(String, 
 /// merge) the job is already there and is not repeated — "Director, Director" is nobody's credit.
 /// Nameless rows are dropped: a tile with no name and (often) no headshot is a blank circle the
 /// focus can still land on.
-fn crew_credits(it: &plx_plex::plex::Metadata) -> Vec<Cast> {
+pub(crate) fn crew_of(directors: &[plx_plex::plex::Tag], writers: &[plx_plex::plex::Tag]) -> Vec<Cast> {
     let mut out: Vec<Cast> = Vec::new();
-    for (role, list) in CREW_JOBS.iter().zip([&it.director, &it.writer]) {
+    for (role, list) in CREW_JOBS.iter().zip([directors, writers]) {
         let job = role.key();
         for t in list.iter().filter(|t| !t.tag.is_empty()) {
             match out.iter_mut().find(|c| c.tag == t.tag) {
