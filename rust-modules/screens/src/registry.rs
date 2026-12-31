@@ -1627,6 +1627,11 @@ pub enum ContentPanel {
     /// About sheet (`screens::about_panel`) reading the collection store's current collection; it
     /// carries nothing, for `Bio`'s reason.
     CollectionAbout,
+    /// A **catalog title's** synopsis, in full (discussion #1659) — the Detail page of a title no
+    /// server holds, behind its About card. The About sheet reading the catalog store's record:
+    /// `About` reads `metadata::current()`, which is some other title's or none on this page. It
+    /// carries nothing, for `Bio`'s reason.
+    CatalogAbout,
     /// **Number entry** (`screens::channel_entry_panel`): the Live TV page's channel-number panel, opened by a digit
     /// typed on the What's on page. `first` is that digit (0-9). It takes no subject: the lineup is the Live TV
     /// store's and nothing is playing under the page.
@@ -1716,6 +1721,7 @@ impl ContentPanel {
             Self::About => (Style::Alert, AppArg::AboutPanel),
             Self::Bio => (Style::Alert, AppArg::PersonBio),
             Self::CollectionAbout => (Style::Alert, AppArg::CollectionAbout),
+            Self::CatalogAbout => (Style::Alert, AppArg::CatalogAbout),
         })
     }
 }
@@ -2882,6 +2888,9 @@ pub enum AppArg {
     /// The Collection page's summary sheet — the About panel over `collection::current()`. **It
     /// carries nothing**, for `PersonBio`'s reasons.
     CollectionAbout,
+    /// A catalog title's synopsis sheet (discussion #1659) — the About panel over the catalog store's
+    /// record. **It carries nothing**, for `PersonBio`'s reasons.
+    CatalogAbout,
     /// Fallback update instructions Alert sheet when Homebrew Channel cannot be launched automatically.
     UpdatePanel,
     /// plex.tv sign-in (QR) — shown when there is no usable session.
@@ -2971,7 +2980,7 @@ impl AppArg {
             Self::Settings(_) | Self::FirstRunConsent(_) | Self::LibraryMenu(_)
             | Self::AccountMenu | Self::WatchlistMenu(_) | Self::ItemMenu(_)
             | Self::PlayerOverlay(_) | Self::AltSources(_) | Self::VersionsPanel(_)
-            | Self::PreplayPanel(_) | Self::ChannelEntry(_) | Self::LiveTvFilter(_) | Self::TracksPanel(_) | Self::AboutPanel | Self::PersonBio | Self::CollectionAbout | Self::UpdatePanel => ("", Surface),
+            | Self::PreplayPanel(_) | Self::ChannelEntry(_) | Self::LiveTvFilter(_) | Self::TracksPanel(_) | Self::AboutPanel | Self::PersonBio | Self::CollectionAbout | Self::CatalogAbout | Self::UpdatePanel => ("", Surface),
         };
         RouteProbe { word, kind }
     }
@@ -3003,7 +3012,7 @@ pub const ARG_SHAPE: &str = "AppArg{Login,Profiles,Onboard,Home,Library,LibraryC
      PreplayPanel{host:u32,sid:u32,rk:str,anchor:[u32;4],opener:Option<{entry:u32,elem:u32}>,source:{Page,Failed{part_id:u64}}},\
      ChannelEntry{host:u32,digits:str,playing:Option<{sid:u32,dvr:str,channel:str}>},\
      LiveTvFilter{host:u32,chosen:u32,anchor:[u32;4],opener:{entry:u32,elem:u32}},\
-     TracksPanel{page:i32},AboutPanel,PersonBio,CollectionAbout,UpdatePanel,AccountMenu,\
+     TracksPanel{page:i32},AboutPanel,PersonBio,CollectionAbout,CatalogAbout,UpdatePanel,AccountMenu,\
      ItemMenu{sid:u32,rk:str,kind:{Card{from_deck:bool,type:u32},Episode{mark:u32},Season{mark:u32},Catalog{state:u32},WatchlistAdd{hex:str},HeroOverflow{rows:len,delete:Option<{kind:u32,rk:str,title:str,show_rk:str}>}},\
      host:u32,focus:Option<{entry:u32,elem:u32}>,anchor:[u32;4],loaded_episode:bool,from_home:bool,catalog:Option<{guid:str}>},\
      WatchlistMenu{host:u32,options:{type:u32,sort:u32,descending:bool,show:u32},anchor:[u32;4]},\
@@ -3059,6 +3068,8 @@ impl LogicalState for AppArg {
             Self::LiveTvFilter(arg) => { c.u32(17); arg.write(c); }
             // 18, forward of LiveTvFilter's 17.
             Self::UpdatePanel => { c.u32(18); }
+            // 19, forward of UpdatePanel's 18.
+            Self::CatalogAbout => { c.u32(19); }
             // The seven PAGE variants keep the canon bytes `Legacy(Route)` wrote — a `0` tag and
             // then the route's own — so a recording taken before the fold and one taken after are
             // byte-comparable at every page frame. Only the SHAPE STRING moved, which is what the
@@ -3118,6 +3129,7 @@ impl plx_ui::screen::ScreenArg for AppArg {
             | AppArg::AboutPanel
             | AppArg::PersonBio
             | AppArg::CollectionAbout
+            | AppArg::CatalogAbout
             | AppArg::UpdatePanel
             | AppArg::Extension(_) => Chrome::None,
         }
@@ -3183,6 +3195,8 @@ impl plx_ui::screen::ScreenArg for AppArg {
             AppArg::LiveTvFilter(_) => 34,
             // 35, forward of LiveTvFilter's 34.
             AppArg::UpdatePanel => 35,
+            // 36, forward of UpdatePanel's 35.
+            AppArg::CatalogAbout => 36,
             // Product extension screens: distinct ScreenId per kind so same_instance never conflates them.
             AppArg::Extension(kind) => 1000u32.saturating_add(*kind),
         })
@@ -3338,6 +3352,9 @@ where
             ),
             AppArg::CollectionAbout => Box::new(
                 crate::about_panel::AboutPanelScreen::collection(entry),
+            ),
+            AppArg::CatalogAbout => Box::new(
+                crate::about_panel::AboutPanelScreen::catalog(entry),
             ),
             AppArg::UpdatePanel => Box::new(
                 crate::account_menu::update_panel::UpdatePanelScreen::new(entry),
@@ -3619,6 +3636,7 @@ pub fn every_surface_arg() -> Vec<AppArg> {
         AppArg::AboutPanel,
         AppArg::PersonBio,
         AppArg::CollectionAbout,
+        AppArg::CatalogAbout,
         AppArg::UpdatePanel,
     ];
     // The player's panels are ONE screen with several kinds, and each answers a different
@@ -3640,6 +3658,7 @@ pub fn every_surface_arg() -> Vec<AppArg> {
             | AppArg::AboutPanel
             | AppArg::PersonBio
             | AppArg::CollectionAbout
+            | AppArg::CatalogAbout
             | AppArg::UpdatePanel
             | AppArg::PlayerOverlay(_)
             | AppArg::Settings(_)
@@ -3975,7 +3994,10 @@ pub const SCREEN_SHAPES: &[&str] = &[
 // Unified Detail for a title no server holds (discussion #1659): `ContentArg::Catalog` mounts the regular
 // `DetailScreen` (`catalog_page`), so `CatalogScreen::SHAPE` leaves `SCREEN_SHAPES`; `ARG_SHAPE` is unchanged.
 // Previous pin: 0x93aa_44dc_567d_ab42. Re-record incompatible replay anchors.
-const SCREEN_SHAPES_PIN: u64 = 0x31be_2252_de31_3b7b;
+// A catalog title's About sheet (#1952 review): add `AppArg::CatalogAbout` (`ARG_SHAPE`), the About panel over
+// the catalog store's record, since `AboutPanel` reads `metadata::current()`, another title's under that page.
+// Previous pin: 0x31be_2252_de31_3b7b. Re-record incompatible replay anchors.
+const SCREEN_SHAPES_PIN: u64 = 0x073a_75cd_cf49_f0fc;
 
 #[cfg(test)]
 mod arg_tests {
@@ -4120,6 +4142,19 @@ mod arg_tests {
         assert!(!by_rk("", 0).same_item(&by_rk("", 0)), "zero is not a tag identity");
         assert!(!by_rk("50077", 0).same_item(&by_rk("", 50077)),
             "a ratingKey is never compared to a numeric tag id");
+    }
+
+    #[test]
+    fn the_catalog_synopsis_sheet_is_its_own_alert_surface() {
+        let (style, arg) = ContentPanel::CatalogAbout
+            .surface(plx_machine::machine::InstanceId(1), None)
+            .expect("a catalog page has no server item subject and still offers its synopsis");
+        assert!(matches!(style, plx_ui::containers::modal::Style::Alert));
+        assert!(matches!(arg, AppArg::CatalogAbout));
+        for (name, other) in [("About", AppArg::AboutPanel), ("Collection summary", AppArg::CollectionAbout)] {
+            assert_ne!(arg.id(), other.id(), "the catalog sheet is not the {name} surface");
+            assert_ne!(arg.hash(), other.hash(), "{name}");
+        }
     }
 
     #[test]
@@ -4360,6 +4395,7 @@ mod a11y_coverage_tests {
             AppArg::AboutPanel => Covered("AboutPanel", crate::about_panel::tests::about_panel_conforms),
             AppArg::PersonBio => Covered("PersonBio", crate::person_bio::tests::person_bio_conforms),
             AppArg::CollectionAbout => Covered("CollectionAbout", crate::about_panel::tests::collection_about_conforms),
+            AppArg::CatalogAbout => Covered("CatalogAbout", crate::about_panel::tests::catalog_about_conforms),
             AppArg::UpdatePanel => Covered("UpdatePanel", crate::account_menu::update_panel::tests::update_panel_conforms),
             AppArg::Login => Covered("Login", crate::login::tests::login_conforms),
             AppArg::Profiles => Covered("Profiles", crate::profiles::selection_tests::profiles_conforms),
@@ -4419,7 +4455,7 @@ mod a11y_coverage_tests {
     /// How many leaf arms the table has: the length of the census `every_arm()` builds, one entry per leaf arm of
     /// [`coverage`]. A new arm fails [`coverage`] to compile, and then this to pass until the census
     /// below holds it too.
-    const ARMS: usize = 59;
+    const ARMS: usize = 60;
 
     /// **A value of every leaf arm** the table names: the registry's own page and surface censuses, plus
     /// the arms those leave out (Filmography and every Settings page).
@@ -4530,9 +4566,10 @@ mod a11y_coverage_tests {
          at `SettingsPage::ConsentStage`, and the Settings family pushes the same page for the same stage",
     ), (
         "about",
-        &["AboutPanel", "CollectionAbout"],
-        "one `AboutPanelScreen`: the registry mounts it over the item (`AboutPanelScreen::new`) and over the \
-         collection (`AboutPanelScreen::collection`); it declares no group, so it answers no id at all",
+        &["AboutPanel", "CollectionAbout", "CatalogAbout"],
+        "one `AboutPanelScreen`: the registry mounts it over the item (`AboutPanelScreen::new`), over the \
+         collection (`AboutPanelScreen::collection`) and over a catalog title (`AboutPanelScreen::catalog`); \
+         it declares no group, so it answers no id at all",
     )];
 
     /// **No two DIFFERENT screens answer one namespace** (plan D2): the namespace is the `<ns>` of every id

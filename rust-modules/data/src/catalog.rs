@@ -130,6 +130,12 @@ pub struct CatalogView<'a> {
 }
 
 impl<'a> CatalogView<'a> {
+    /// The loaded record of the title this view is about, once its read has landed: what the About
+    /// sheet over a catalog page reads, as the Collection's reads `collection::current()`.
+    pub fn current(&self) -> Option<&'a CatalogRecord> {
+        self.hex.as_ref().and_then(|hex| self.record(hex))
+    }
+
     /// The loaded record of `hex`, if this view is about that title and its read has landed.
     pub fn record(&self, hex: &[u8; 12]) -> Option<&'a CatalogRecord> {
         match self.load {

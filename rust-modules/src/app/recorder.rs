@@ -2910,7 +2910,10 @@ mod tests {
         // `account_menu::update_panel::SHAPE` (`SCREEN_SHAPES`, only the screen half moves): previously 0x14cb_b288_c056_fd99.
         // Unified Detail for a title no server holds (discussion #1659): `CatalogScreen::SHAPE` leaves
         // `SCREEN_SHAPES` (only the screen half moves): previously 0x345a_ffcb_245a_001f.
-        assert_eq!(state_fp(), 0xe61a_cf8d_edcd_4f58, "current V13 producer census");
+        // A catalog title's About sheet (#1952 review): adds `AppArg::CatalogAbout` (`ARG_SHAPE`, only the
+        // screen half moves): previously 0xe61a_cf8d_edcd_4f58.
+        assert_eq!(state_fp(), 0xe004_1896_05d1_b7dd, "current V13 producer census");
+        assert_ne!(state_fp(), 0xe61a_cf8d_edcd_4f58, "the census before the catalog About sheet");
         assert_ne!(state_fp(), 0x345a_ffcb_245a_001f, "the census before the unified catalog Detail");
         assert_ne!(state_fp(), 0x14cb_b288_c056_fd99, "the census before AppArg::UpdatePanel");
         assert_ne!(state_fp(), 0xa291_b164_274b_3065, "the census before AppArg::Extension");

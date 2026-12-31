@@ -239,6 +239,34 @@ fn a_cast_credit_on_a_catalog_page_opens_its_person_by_guid() {
     done();
 }
 
+/// **The About card on a catalog page opens the catalog sheet** (#1952 review): `ContentPanel::About`
+/// reads `metadata::current()`, which under this page is some other title's or none, so the page
+/// asks for `ContentPanel::CatalogAbout`, the same sheet over its catalog record
+/// (`about_panel::tests::the_catalog_sheet_reads_the_catalog_record_and_never_the_metadata_item`).
+#[test]
+fn the_about_card_on_a_catalog_page_opens_the_catalog_sheet() {
+    let _guard = plx_base::testlock::serial();
+    publish(Load::Loaded(Box::new(record())), Membership::Off);
+    let mut screen = page();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    screen.sync_keys(Page::of(&cx(&measure, None)));
+    let key = screen.engine_key(about::CARD_ELEM).expect("the About card is interned");
+    let context = cx(&measure, Some(key));
+    let mut out = Vec::new();
+    let mut present = plx_machine::present::Present::new();
+    {
+        let mut sink = plx_machine::machine::Effects::new(&mut out,
+            plx_machine::machine::MachineId::Instance(plx_machine::machine::InstanceId(1)), &mut present);
+        plx_machine::machine::Machine::<TestHost>::step(&mut screen, &ScreenEvent::Activate(key), &context, &mut sink);
+    }
+    let panels: Vec<&ContentPanel> = out.iter().filter_map(|e| match &e.fx {
+        Fx::App(AppFx::Content(ContentReq::Panel(panel))) => Some(panel),
+        _ => None,
+    }).collect();
+    assert!(matches!(panels.as_slice(), [ContentPanel::CatalogAbout]), "the catalog sheet, once: {}", panels.len());
+    done();
+}
+
 /// **A catalog page's images go through the ranked art server, never `UNSET`**: the backdrop, the title
 /// logo and every cast headshot are absolute catalog URLs, rendered by the catalog view's art server
 /// (the Watchlist's `art_server`: current, then owned, then roster order). With no server reachable no

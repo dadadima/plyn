@@ -5249,7 +5249,12 @@ impl DetailScreen {
                     );
                 }
             }
-            Some(Located::About(0)) => self.content(fx, ContentReq::Panel(ContentPanel::About)),
+            // A catalog title's synopsis is the catalog record's: `About` reads the metadata store,
+            // which holds some other title, or none, under this page.
+            Some(Located::About(0)) => {
+                let panel = if self.catalog().is_some() { ContentPanel::CatalogAbout } else { ContentPanel::About };
+                self.content(fx, ContentReq::Panel(panel));
+            }
             Some(Located::About(1)) => {
                 self.content(fx, ContentReq::Panel(ContentPanel::Tracks { page: 1 }))
             }
