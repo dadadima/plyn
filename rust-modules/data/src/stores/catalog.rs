@@ -284,10 +284,20 @@ enum RelatedRead {
     Settled { owed: bool, servers: Snapshot },
 }
 
+/// How many loaded records the store keeps besides the open one: BACK to a catalog page under
+/// another one (a title, its actor, a credit's own catalog page) shows its record at once rather than
+/// reading it again behind a loading page. Titles the user opened, a few KB each; one past the bound is
+/// read again when opened, never lost.
+pub const MAX_RECENT_RECORDS: usize = 8;
+
 pub struct CatalogStore {
     /// The title the page is about, set by `open`.
     pub hex: Option<[u8; 12]>,
     pub load: Load,
+    /// Records loaded for titles opened before the current one, oldest first, at most
+    /// [`MAX_RECENT_RECORDS`]. Dropped with the identity ([`Self::reset`], a new one in `open`).
+    /// With each, how its Related read settled (`(owed, the servers it matched against)`), when it had.
+    recent: Vec<([u8; 12], Box<crate::catalog::CatalogRecord>, Option<(bool, Snapshot)>)>,
     io: Arc<dyn CatalogIo>,
     auth: Option<WatchlistAuth>,
     /// A landing for a profile that is gone was dropped: the title the page is about, owed a read
@@ -322,6 +332,7 @@ impl CatalogStore {
         Self {
             hex: None,
             load: Load::Loading,
+            recent: Vec::new(),
             io,
             auth: None,
             reopen: None,
@@ -355,14 +366,34 @@ impl CatalogStore {
 
     /// The page mounted (or was read again: `Bridge::catalog_reread`) for the title `hex`: take the
     /// identity from `input` (what the Bridge read for this call) if the held one is not the seated
-    /// profile's, and read the record. Every call starts a fresh
+    /// profile's, and read the record, unless a record for `hex` was loaded under that identity (the
+    /// title held or one of the last [`MAX_RECENT_RECORDS`] before it): that is shown and nothing is
+    /// asked. Every read is a fresh
     /// request, so an older one still in flight lands into nothing. It does NOT start the read it
     /// emitted: the caller takes the job with [`CatalogStore::take_jobs`] and hands it to a runner
     /// in the same turn (the production caller is `Bridge::catalog_open`).
     pub fn open(&mut self, hex: [u8; 12], input: &WatchlistInput) {
         if self.auth.as_ref().is_none_or(|a| !a.is_current(input.profile())) {
+            // Every record held was read as another identity (or none): none is shown again.
             self.auth = input.auth().cloned();
+            self.recent.clear();
+            self.load = Load::Loading;
         }
+        // The title held keeps its loaded record, so opening it again (BACK to its page, whether the
+        // page under was kept or mounted afresh) or any earlier one asks nothing.
+        if let Some(was) = self.hex {
+            if let Load::Loaded(record) = std::mem::replace(&mut self.load, Load::Loading) {
+                let related = match &self.related {
+                    RelatedRead::Settled { owed, servers } => Some((*owed, servers.clone())),
+                    RelatedRead::Idle | RelatedRead::Asked { .. } | RelatedRead::Owed { .. } | RelatedRead::Landed { .. } => None,
+                };
+                self.recent.retain(|(h, _, _)| *h != was);
+                self.recent.push((was, record, related));
+            }
+        }
+        let held = self.recent.iter().position(|(h, _, _)| *h == hex).map(|i| self.recent.remove(i));
+        let excess = self.recent.len().saturating_sub(MAX_RECENT_RECORDS);
+        self.recent.drain(..excess);
         self.reopen = None;
         self.hex = Some(hex);
         self.req = self.req.wrapping_add(1);
@@ -373,7 +404,16 @@ impl CatalogStore {
         self.mailbox = Arc::new(Mailbox::default());
         self.jobs.clear();
         self.forget_related();
-        if self.auth.is_some() {
+        if let Some((_, record, related)) = held {
+            // Loaded under this identity (a new identity cleared them all above): shown, not asked.
+            // Its Related shelves are on it, and so is how their read settled: the host asks them
+            // again only when that read is owed or the servers moved (`Self::related_wanted`).
+            self.owed = false;
+            self.load = Load::Loaded(record);
+            if let Some((owed, servers)) = related {
+                self.related = RelatedRead::Settled { owed, servers };
+            }
+        } else if self.auth.is_some() {
             self.start();
         } else {
             // No account credential: nothing can be asked.
@@ -388,6 +428,7 @@ impl CatalogStore {
     pub fn reset(&mut self) {
         self.hex = None;
         self.auth = None;
+        self.recent.clear();
         self.reopen = None;
         self.req = self.req.wrapping_add(1);
         self.owed = false;
@@ -436,6 +477,15 @@ impl CatalogStore {
     /// Does the open title's related read owe a re-read (it failed, or was only part answered)?
     pub fn related_owed(&self) -> bool {
         matches!(self.related, RelatedRead::Settled { owed: true, .. })
+    }
+
+    /// Does the open title owe its Related shelves a read: none was made for it (a fresh open, or a
+    /// title held since before its read settled), or the one made is owed again or matched against
+    /// servers that moved since ([`Self::related_owed`], [`Self::related_stale`])? A read still out is
+    /// not: it is answered anyway. What the host asks before [`Self::read_related`] on an open and a
+    /// re-read of the page, so BACK onto a title whose shelves are in asks nothing.
+    pub fn related_wanted(&self, now: &Snapshot) -> bool {
+        matches!(self.related, RelatedRead::Idle) || self.related_owed() || self.related_stale(now)
     }
 
     /// Did the servers move since the open title's related read matched its titles against them

@@ -2693,19 +2693,25 @@ impl Bridge<'_> {
     }
 
     /// The catalog page mounted (or read again) for `hex`: the store's `open` handed
-    /// `watchlist_input()` and its related read handed the Watchlist's snapshot of the servers
-    /// ([`Self::catalog_related`]), then both reads started in this call.
+    /// `watchlist_input()`, and its Related shelves read against the Watchlist's snapshot of the
+    /// servers when the title owes them one ([`Self::catalog_related_if_wanted`]: a title shown from
+    /// the store's recent records keeps its shelves), then every read emitted started in this call.
     pub(crate) fn catalog_open(&mut self, hex: [u8; 12]) {
         let input = self.catalog_input();
         { let _step = plx_base::step::StepScope::enter(); self.stores.catalog.open(hex, &input); }
-        self.catalog_related();
+        self.catalog_related_if_wanted();
+        self.start_store_jobs_of(StoreId::Catalog);
     }
 
     /// Read the open catalog title's Related shelves (discussion #1659) against the servers the
-    /// Watchlist matches copies on ([`Self::catalog_servers`]). The job is started in this call.
-    fn catalog_related(&mut self) {
+    /// Watchlist matches copies on ([`Self::catalog_servers`]) when the title owes them a read
+    /// (`CatalogStore::related_wanted`: none made, one owed again, or servers that moved since). The
+    /// job is started in this call.
+    fn catalog_related_if_wanted(&mut self) {
         let servers = self.catalog_servers();
-        self.catalog_related_against(servers);
+        if self.stores.catalog.related_wanted(&servers) {
+            self.catalog_related_against(servers);
+        }
     }
 
     fn catalog_related_against(&mut self, servers: plx_data::stores::watchlist_job::Snapshot) {

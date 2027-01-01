@@ -574,10 +574,7 @@ impl Bridge<'_> {
             self.catalog_open(hex);
             return;
         }
-        let servers = self.catalog_servers();
-        if self.stores.catalog.related_owed() || self.stores.catalog.related_stale(&servers) {
-            self.catalog_related_against(servers);
-        }
+        self.catalog_related_if_wanted();
     }
 
     /// Open the catalog page of `hex` (a title no server holds). Shared by the Watchlist tile's OK

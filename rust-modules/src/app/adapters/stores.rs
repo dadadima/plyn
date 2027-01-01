@@ -3455,6 +3455,30 @@ mod tests {
         plx_plex::plex::reset_servers_for_test();
     }
 
+    /// **BACK onto a catalog page the store still holds asks plex.tv nothing** (the recent records,
+    /// #1958): its record and its Related shelves are held, and the servers have not moved, so the open
+    /// emits no read at all.
+    #[test]
+    fn back_onto_a_held_catalog_page_reads_neither_its_record_nor_its_shelves() {
+        let _serial = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let io = Scripted::new();
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = harness.bridge();
+        *bridge.catalog_for_test() = CatalogStore::with_io(io.clone());
+        bridge.seat_watchlist_account_for_test(true);
+        bridge.catalog_open(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 2);
+        assert!(bridge.catalog_pump());
+        bridge.catalog_open([8; 12]);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 2, "another title: both reads");
+        bridge.catalog_pump();
+        bridge.catalog_open(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 0, "BACK: nothing read");
+        assert!(matches!(bridge.catalog_for_test().load, plx_data::catalog::Load::Loaded(_)));
+        bridge.assert_no_store_jobs_left_for_test();
+    }
+
     // ---- the Hubs lane: each outcome of a Hubs job reaches its port once ----
 
     /// A server registered at a port nothing listens on and a Hubs store whose refetch is out: the

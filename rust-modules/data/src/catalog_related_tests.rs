@@ -453,3 +453,26 @@ fn a_settled_related_read_is_stale_once_the_servers_move() {
     let gone: Snapshot = SnapshotData { reach: vec![(s(2), true, 0)], ..Default::default() }.into();
     assert!(store.related_stale(&gone), "server 1 went away");
 }
+
+/// **BACK onto a title the store still holds asks its shelves nothing** (the recent records, #1958):
+/// the shelves are on the held record and so is how their read settled, so the page's restore has
+/// nothing to wait for. Servers that moved since make them wanted again.
+#[test]
+fn back_onto_a_held_title_keeps_its_shelves_and_asks_them_nothing() {
+    let mut store = CatalogStore::with_io(Arc::new(Both(tv())));
+    let (record, related) = opened(&mut store);
+    run_record(record);
+    run_related(related, &held_sequel());
+    store.pump(&profile());
+    let input = crate::watchlist::WatchlistInput::for_test(1);
+    store.open(decode_hex(LIKE_A).unwrap(), &input);
+    assert!(store.related_wanted(&snapshot()), "a title opened afresh owes its shelves a read");
+    let _ = store.take_jobs();
+    store.open(page_hex(), &input);
+    assert!(store.take_jobs().is_empty(), "the record is held: nothing is read");
+    assert!(!store.related_wanted(&snapshot()), "its shelves settled over these same servers");
+    assert!(!store.view(&crate::stores::watchlist::WatchlistStore::default()).related_pending, "nothing to wait for");
+    assert!(page(&store).is_some_and(|d| crate::metadata::shelf_tiles(d).any(|m| m.rk == "22")), "the shelves are there");
+    let back: Snapshot = SnapshotData { reach: vec![(s(1), true, 2), (s(2), true, 0), (s(3), true, 1)], ..Default::default() }.into();
+    assert!(store.related_wanted(&back), "a server came back since: matched again");
+}
