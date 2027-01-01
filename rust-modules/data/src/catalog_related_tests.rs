@@ -476,3 +476,24 @@ fn back_onto_a_held_title_keeps_its_shelves_and_asks_them_nothing() {
     let back: Snapshot = SnapshotData { reach: vec![(s(1), true, 2), (s(2), true, 0), (s(3), true, 1)], ..Default::default() }.into();
     assert!(store.related_wanted(&back), "a server came back since: matched again");
 }
+
+/// **A watch change made while a page was held for BACK is on it when it comes back** (#1960
+/// review): the held page is shown as it is held and its shelves are not read again, so a press (or a
+/// stop, or a read-back) on a title it shows patches the held cards too, and the held page's server
+/// cards are still the page's keys for the read-back a covered page owes.
+#[test]
+fn a_watch_change_while_a_page_is_held_for_back_is_on_it_when_it_comes_back() {
+    let mut store = CatalogStore::with_io(Arc::new(Both(tv())));
+    let (record, related) = opened(&mut store);
+    run_record(record);
+    run_related(related, &held_sequel());
+    store.pump(&profile());
+    let input = crate::watchlist::WatchlistInput::for_test(1);
+    store.open(decode_hex(LIKE_A).unwrap(), &input);
+    let _ = store.take_jobs();
+    assert_eq!(store.held_keys(&page_hex()), [(s(2), "22".to_string())], "the held page's cards are still read back");
+    assert!(store.apply_edit(&ViewAt::leaf(s(2), "22"), ViewEdit::Watched(true)), "the held card changed");
+    store.open(page_hex(), &input);
+    assert!(crate::metadata::shelf_tiles(page(&store).unwrap()).any(|m| m.rk == "22" && m.watched),
+        "BACK shows the tick the press made while the page was under another");
+}

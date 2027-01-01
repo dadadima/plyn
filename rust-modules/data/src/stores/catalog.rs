@@ -565,16 +565,25 @@ impl CatalogStore {
         changed
     }
 
-    /// A watch change (a press, a stop, a read-back) on the open title's page: the server cards of
-    /// its Related shelves it covers wear their new state, as a server page's do
-    /// (`metadata::patch_shelf_tiles`). Returns whether one changed; a change raises the notice.
+    /// A watch change (a press, a stop, a read-back) on the open title's page and the pages held for
+    /// BACK: the server cards of their Related shelves it covers wear their new state, as a server
+    /// page's do (`metadata::patch_shelf_tiles`). Returns whether one changed; a change raises the notice.
     pub fn apply_edit(&mut self, at: &crate::viewstate::ViewAt, edit: crate::viewstate::ViewEdit) -> bool {
         // A catalog card has no watch state: a change that names no server is about none of them.
         if !at.sid.is_set() {
             return false;
         }
-        let Load::Loaded(record) = &mut self.load else { return false };
-        let changed = crate::metadata::patch_shelf_tiles(&mut record.detail, at, edit);
+        // The open title's page, and every title held for BACK (`recent`): a held page is shown again
+        // as it is held, so a change made while it was under another one must already be on it.
+        let open = match &mut self.load {
+            Load::Loaded(record) => Some(&mut record.detail),
+            Load::Loading | Load::NotFound | Load::Unreachable => None,
+        };
+        let held = self.recent.iter_mut().map(|(_, record, _)| &mut record.detail);
+        let mut changed = false;
+        for detail in open.into_iter().chain(held) {
+            changed |= crate::metadata::patch_shelf_tiles(detail, at, edit);
+        }
         if changed {
             self.bump();
         }
@@ -582,10 +591,16 @@ impl CatalogStore {
     }
 
     /// The server cards the page of the title `hex` holds, for a read-back: its Related shelves' cards a
-    /// server holds, while `hex` is the open title. A catalog card names no server and is owed nothing.
+    /// server holds, while `hex` is the open title or one held for BACK (a page under another one, whose
+    /// cards are read back like any covered page's). A catalog card names no server and is owed nothing.
     pub fn held_keys(&self, hex: &[u8; 12]) -> super::HeldKeys {
         let mut keys = super::HeldKeys::new();
-        if let (Load::Loaded(record), true) = (&self.load, self.hex.as_ref() == Some(hex)) {
+        let open = match (&self.load, self.hex.as_ref() == Some(hex)) {
+            (Load::Loaded(record), true) => Some(record),
+            _ => None,
+        };
+        let held = self.recent.iter().find(|(h, _, _)| h == hex).map(|(_, record, _)| record);
+        if let Some(record) = open.or(held) {
             for tile in crate::metadata::shelf_tiles(&record.detail).filter(|t| t.sid.is_set()) {
                 super::push_held(&mut keys, tile.sid, &tile.rk);
             }
