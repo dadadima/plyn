@@ -16,8 +16,12 @@
 //! and its own request id, whichever of the two reads lands first: rows that land before the record
 //! wait for it, and are put on the record's page (`CatalogRecord::detail`) the moment both are in.
 //! A watch change on a server card reaches it as it reaches a server page's shelves
-//! ([`CatalogStore::apply_edit`]), and the cards a server holds are the page's keys for a read-back
-//! ([`CatalogStore::held_keys`]).
+//! ([`CatalogStore::apply_edit`]), and one published after the read was asked is made again on the
+//! rows it brings before they go on the page (the store's stamp on the shared `ViewLedger`, as every
+//! store that reads server rows does), so a reply that was out when the user pressed never undoes the
+//! press. The cards a server holds are the page's keys for a read-back ([`CatalogStore::held_keys`]),
+//! and a settled read keeps the snapshot it matched against, so a re-read of the page matches again
+//! when the servers moved since ([`CatalogStore::related_stale`]).
 //!
 //! **Every job is answered once, a refusal included.** A job the runner never started (the thread
 //! ceiling) answers [`Outcome::NotStarted`] through the port's `refused`: the next pump takes it,
@@ -264,19 +268,20 @@ pub(crate) fn finish_catalog_related_with(port: &CatalogRelatedPort, addr: Addr,
 }
 
 /// Where the open title's related read stands: one field, written by `open`, `reset`,
-/// [`CatalogStore::read_related`] and the pump.
+/// [`CatalogStore::read_related`] and the pump. `stamp` is where in the view-state publish order the
+/// read was asked (`crate::viewledger`), and `servers` the snapshot it matched against.
 enum RelatedRead {
     /// Nothing asked for the open title (no title, no identity, or the host has not asked yet).
     Idle,
     /// The job for the request is out.
-    Asked(CatalogRelatedReq),
+    Asked { ask: CatalogRelatedReq, stamp: crate::viewledger::Stamp },
     /// The runner refused the job: it is asked again once `wait` runs out.
     Owed { wait: u32, ask: CatalogRelatedReq },
     /// The answer landed before the record: it goes on it when it lands.
-    Landed(Box<RelatedAnswer>),
+    Landed { answer: Box<RelatedAnswer>, stamp: crate::viewledger::Stamp, servers: Snapshot },
     /// The rows are on the record, or the read failed. `owed`: the read failed or was only part
     /// answered ([`RelatedAnswer::complete`]), and the page's next re-read asks again.
-    Settled { owed: bool },
+    Settled { owed: bool, servers: Snapshot },
 }
 
 pub struct CatalogStore {
@@ -296,6 +301,8 @@ pub struct CatalogStore {
     mailbox: Arc<Mailbox<Landing>>,
     related: RelatedRead,
     related_req: u32,
+    /// The view-state publish order (`Stores::view_ledger`), shared at construction.
+    ledger: crate::viewledger::ViewLedger,
     related_mailbox: Arc<Mailbox<RelatedLanding>>,
     /// The jobs the step has emitted and nobody has taken to a runner yet ([`Self::take_jobs`]).
     jobs: Vec<StoreJob>,
@@ -324,6 +331,7 @@ impl CatalogStore {
             mailbox: Arc::new(Mailbox::default()),
             related: RelatedRead::Idle,
             related_req: 0,
+            ledger: Default::default(),
             related_mailbox: Arc::new(Mailbox::default()),
             jobs: Vec::new(),
             notice_gen: AtomicU32::new(0),
@@ -417,32 +425,56 @@ impl CatalogStore {
         let port = CatalogRelatedPort { mailbox: Arc::clone(&self.related_mailbox), io: Arc::clone(&self.io) };
         let addr = catalog_addr(self.related_req);
         self.jobs.push(StoreJob::CatalogRelated(Job { addr, req: ask.clone() }, port));
-        self.related = RelatedRead::Asked(ask);
+        self.related = RelatedRead::Asked { ask, stamp: self.ledger.stamp() };
+    }
+
+    /// Join the owner's view-state publish order (`Stores::view_ledger`).
+    pub(crate) fn share_ledger(&mut self, ledger: &crate::viewledger::ViewLedger) {
+        self.ledger = ledger.clone();
     }
 
     /// Does the open title's related read owe a re-read (it failed, or was only part answered)?
     pub fn related_owed(&self) -> bool {
-        matches!(self.related, RelatedRead::Settled { owed: true })
+        matches!(self.related, RelatedRead::Settled { owed: true, .. })
+    }
+
+    /// Did the servers move since the open title's related read matched its titles against them
+    /// (`now` is the Watchlist's snapshot as the host reads it now: a server that became reachable, or
+    /// one that went away, or a new copy order)? Then the page's re-read matches again. A read still
+    /// out, or none, is not stale: it is answered or asked anyway.
+    pub fn related_stale(&self, now: &Snapshot) -> bool {
+        match &self.related {
+            RelatedRead::Settled { servers, .. } => servers.reach != now.reach,
+            RelatedRead::Idle | RelatedRead::Asked { .. } | RelatedRead::Owed { .. } | RelatedRead::Landed { .. } => false,
+        }
     }
 
     /// Is the open title's related read still to reach its page (out, owed a retry, or landed before
     /// the record)? A restore onto its shelves waits for it (`CatalogView::related_pending`).
     fn related_pending(&self) -> bool {
         match self.related {
-            RelatedRead::Asked(_) | RelatedRead::Owed { .. } | RelatedRead::Landed(_) => true,
+            RelatedRead::Asked { .. } | RelatedRead::Owed { .. } | RelatedRead::Landed { .. } => true,
             RelatedRead::Idle | RelatedRead::Settled { .. } => false,
         }
     }
 
-    /// Put an answer that landed before the record on it, now that it is in. Returns whether it did.
+    /// Put an answer that landed before the record on it, now that it is in. Every watch change
+    /// published since the read was asked is made again on its rows first (`ViewLedger::patch`), so a
+    /// press the server had not taken when it answered stands. Returns whether it did.
     fn fold_related(&mut self) -> bool {
-        let RelatedRead::Landed(answer) = &self.related else { return false };
-        let owed = !answer.complete;
-        let Load::Loaded(record) = &mut self.load else { return false };
-        let RelatedRead::Landed(answer) = std::mem::replace(&mut self.related, RelatedRead::Settled { owed }) else {
+        if !matches!(self.related, RelatedRead::Landed { .. }) || !matches!(self.load, Load::Loaded(_)) {
+            return false;
+        }
+        let RelatedRead::Landed { answer, stamp, servers } = std::mem::replace(&mut self.related, RelatedRead::Idle) else {
             return false;
         };
-        record.set_related(answer.rows);
+        let RelatedAnswer { mut rows, complete } = *answer;
+        let members = rows.collection.iter_mut().flat_map(|c| c.members.iter_mut());
+        self.ledger.patch(stamp, rows.related.iter_mut().chain(members));
+        if let Load::Loaded(record) = &mut self.load {
+            record.set_related(rows);
+        }
+        self.related = RelatedRead::Settled { owed: !complete, servers };
         true
     }
 
@@ -463,7 +495,8 @@ impl CatalogStore {
             if landing.req != self.related_req {
                 continue;
             }
-            let RelatedRead::Asked(ask) = &self.related else { continue };
+            let RelatedRead::Asked { ask, stamp } = &self.related else { continue };
+            let stamp = *stamp;
             let Some(rows) = landing.outcome else {
                 // Nothing was asked and nothing is shown: owe the request, wait out the ladder.
                 self.related = RelatedRead::Owed { wait: RETRY_FRAMES, ask: ask.clone() };
@@ -472,9 +505,10 @@ impl CatalogStore {
             if !ask.auth.is_current(profile) {
                 continue;
             }
+            let servers = ask.servers.clone();
             self.related = match rows {
-                Some(answer) => RelatedRead::Landed(Box::new(answer)),
-                None => RelatedRead::Settled { owed: true },
+                Some(answer) => RelatedRead::Landed { answer: Box::new(answer), stamp, servers },
+                None => RelatedRead::Settled { owed: true, servers },
             };
             changed |= self.fold_related();
         }

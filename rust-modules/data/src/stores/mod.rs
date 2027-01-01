@@ -152,13 +152,14 @@ impl Default for Stores {
 impl Stores {
     /// Hand [`Stores::view_ledger`] to every store that reads, once, at construction. A store built
     /// afterwards takes the ledger as a constructor argument instead (`HubsStore::from_parts`).
-    fn share_view_ledger(&mut self) {
+    pub(crate) fn share_view_ledger(&mut self) {
         let ledger = &self.view_ledger;
         self.browse.borrow_mut().share_ledger(ledger);
         self.hubs.share_ledger(ledger);
         self.metadata.share_ledger(ledger);
         self.person.share_ledger(ledger);
         self.collection.share_ledger(ledger);
+        self.catalog.share_ledger(ledger);
         self.search.share_ledger(ledger);
         self.viewstate.borrow_mut().share_ledger(ledger);
         self.reconcile.share_ledger(ledger);

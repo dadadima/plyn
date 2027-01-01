@@ -393,3 +393,63 @@ fn a_watch_change_patches_a_server_card_and_only_server_cards_are_held() {
     assert!(crate::metadata::shelf_tiles(page(&store).unwrap()).all(|m| m.sid.is_set() || !m.watched),
         "a catalog card never wears a mark");
 }
+
+/// **A press made while the read was out survives its landing** (#1960 review): the read is stamped on
+/// the shared view-state ledger when it is asked, and every watch change published after the stamp is
+/// made again on the rows it brings before they go on the page, whichever of the record and the rows
+/// lands first. A change published before the read was asked is the server's to answer.
+#[test]
+fn a_press_made_while_the_related_read_was_out_survives_its_landing() {
+    for related_first in [true, false] {
+        // the stores' own ledger, as `Stores` shares it with the catalog store
+        let mut stores = crate::stores::Stores::default();
+        stores.catalog = CatalogStore::with_io(Arc::new(Both(tv())));
+        stores.share_view_ledger();
+        let ledger = stores.view_ledger.clone();
+        let store = &mut stores.catalog;
+        let (record, related) = opened(store);
+        // the user marks the held sequel watched; the server answers without it
+        ledger.record(&ViewAt::leaf(s(2), "22"), ViewEdit::Watched(true));
+        if related_first {
+            run_related(related, &held_sequel());
+            store.pump(&profile());
+            run_record(record);
+        } else {
+            run_record(record);
+            store.pump(&profile());
+            run_related(related, &held_sequel());
+        }
+        store.pump(&profile());
+        let d = page(store).expect("the page");
+        assert!(crate::metadata::shelf_tiles(d).any(|m| m.rk == "22" && m.watched),
+            "related_first={related_first}: the press the reply did not know of stands");
+    }
+    let ledger = crate::viewledger::ViewLedger::default();
+    let mut store = CatalogStore::with_io(Arc::new(Both(tv())));
+    store.share_ledger(&ledger);
+    ledger.record(&ViewAt::leaf(s(2), "22"), ViewEdit::Watched(true));
+    let (record, related) = opened(&mut store);
+    run_record(record);
+    run_related(related, &held_sequel());
+    store.pump(&profile());
+    assert!(crate::metadata::shelf_tiles(page(&store).unwrap()).any(|m| m.rk == "22" && !m.watched),
+        "a change made before the read was asked is not made again over the server's answer");
+}
+
+/// **A settled read matched against servers that have since moved is stale** (#1960 review): a server
+/// that came back (or went away) makes the page's re-read match again, so a title it holds becomes its
+/// card. The same servers, or a read still out, are not stale.
+#[test]
+fn a_settled_related_read_is_stale_once_the_servers_move() {
+    let mut store = CatalogStore::with_io(Arc::new(Both(tv())));
+    let (record, related) = opened(&mut store);
+    let back: Snapshot = SnapshotData { reach: vec![(s(1), true, 2), (s(2), true, 0), (s(3), true, 1)], ..Default::default() }.into();
+    assert!(!store.related_stale(&back), "a read still out is answered anyway");
+    run_record(record);
+    run_related(related, &held_sequel());
+    store.pump(&profile());
+    assert!(!store.related_stale(&snapshot()), "the same servers");
+    assert!(store.related_stale(&back), "server 3 came back");
+    let gone: Snapshot = SnapshotData { reach: vec![(s(2), true, 0)], ..Default::default() }.into();
+    assert!(store.related_stale(&gone), "server 1 went away");
+}

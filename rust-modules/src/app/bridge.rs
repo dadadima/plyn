@@ -2702,14 +2702,23 @@ impl Bridge<'_> {
     }
 
     /// Read the open catalog title's Related shelves (discussion #1659) against the servers the
-    /// Watchlist matches copies on: the same snapshot of the roster its page reads (`watchlist_pump`),
-    /// which says which servers are reachable and in what order a copy is opened. The job is started
-    /// in this call.
+    /// Watchlist matches copies on ([`Self::catalog_servers`]). The job is started in this call.
     fn catalog_related(&mut self) {
-        super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-        let servers = self.store_runner.watchlist_snapshot(&self.retained.client_keys, &mut self.retained.watchlist_capture);
+        let servers = self.catalog_servers();
+        self.catalog_related_against(servers);
+    }
+
+    fn catalog_related_against(&mut self, servers: plx_data::stores::watchlist_job::Snapshot) {
         { let _step = plx_base::step::StepScope::enter(); self.stores.catalog.read_related(servers); }
         self.start_store_jobs_of(StoreId::Catalog);
+    }
+
+    /// The servers a catalog title's related cards are matched on: the same snapshot of the roster
+    /// the Watchlist's page reads (`watchlist_pump`), which says which servers are reachable and in what
+    /// order a copy is opened.
+    fn catalog_servers(&mut self) -> plx_data::stores::watchlist_job::Snapshot {
+        super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
+        self.store_runner.watchlist_snapshot(&self.retained.client_keys, &mut self.retained.watchlist_capture)
     }
 
     /// The identity the catalog page's read asks as. A controlled run (a recording, a replay, a capture

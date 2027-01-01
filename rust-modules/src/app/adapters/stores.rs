@@ -3426,6 +3426,35 @@ mod tests {
         bridge.assert_no_store_jobs_left_for_test();
     }
 
+    /// **The catalog page's re-read matches its Related shelves again only when the servers moved**
+    /// (#1960 review): a read that settled complete is not asked again over the same servers, and is
+    /// once a server joins the roster the Watchlist matches on, so a title that server holds becomes
+    /// its card. The record, which has landed, is not read again.
+    #[test]
+    fn the_catalog_reread_matches_the_related_shelves_again_once_the_servers_move() {
+        let _serial = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let io = Scripted::new();
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = harness.bridge();
+        *bridge.catalog_for_test() = CatalogStore::with_io(io.clone());
+        bridge.seat_watchlist_account_for_test(true);
+        bridge.catalog_open(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 2, "the record and its shelves");
+        assert!(bridge.catalog_pump());
+        assert!(matches!(bridge.catalog_for_test().load, plx_data::catalog::Load::Loaded(_)));
+
+        bridge.catalog_reread(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 0,
+            "complete, over the same servers: nothing is asked again");
+        plx_plex::plex::register_for_test("catalog-reread", "127.0.0.1", 9, "synthetic", "fixture");
+        bridge.catalog_reread(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 1,
+            "a server joined: the shelves are matched again, the record is not read again");
+        assert_eq!(io.reads.load(Ordering::SeqCst), 1, "the record was read once");
+        plx_plex::plex::reset_servers_for_test();
+    }
+
     // ---- the Hubs lane: each outcome of a Hubs job reaches its port once ----
 
     /// A server registered at a port nothing listens on and a Hubs store whose refetch is out: the
