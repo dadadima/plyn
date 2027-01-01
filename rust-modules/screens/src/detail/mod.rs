@@ -1602,7 +1602,7 @@ impl DetailScreen {
             },
             6 if !d.extras.is_empty() => extras::elem(clamp(intent.spot.col, extras::len(d))),
             7 if collection::len(d) > 0 => {
-                if intent.spot.col < 0 {
+                if intent.spot.col < 0 && collection::linked(d) {
                     Some(collection::HEADING_ELEM)
                 } else {
                     collection::elem(clamp(intent.spot.col, collection::len(d)))
@@ -1784,7 +1784,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                     elem: ElemKind::Card,
                 }),
                 7 => {
-                    if let Some(c) = d.collection.as_ref() {
+                    if let Some(c) = d.collection.as_ref().filter(|_| collection::linked(d)) {
                         let heading = collection::heading_rect(c, top, 0.0, false, measure);
                         out.push(plx_ui::linked_heading::group_spec(collection::HEADING_GROUP, heading));
                     }
@@ -2303,9 +2303,12 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
             Located::Extras(i) => self.cards(cards::Which::Extras, d?).a11y_card::<H>(i),
             Located::Collection(i) => self.cards(cards::Which::Collection, d?).a11y_card::<H>(i),
             Located::Cast(i) => self.cards(cards::Which::Cast, d?).a11y_card::<H>(i),
-            Located::CollectionHeading => collection::heading(d?.collection.as_ref()?)
-                .a11y(named("collection").name("heading"))
-                .into_owned(),
+            Located::CollectionHeading => {
+                let d = d?;
+                collection::heading(d.collection.as_ref().filter(|_| collection::linked(d))?)
+                    .a11y(named("collection").name("heading"))
+                    .into_owned()
+            }
             Located::About(0) => A11y::new(named("about").name("card"), A11yRole::Button),
             Located::About(_) => A11y::new(named("about").name("languages"), A11yRole::Button),
         })
@@ -2347,7 +2350,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
                 out.extend(d.episodes.iter_loaded().filter_map(|(i, _)| self.key_of(Located::Episode(i, row))));
             }
         } else if g == collection::HEADING_GROUP {
-            if d.collection.is_some() {
+            if collection::linked(d) {
                 out.extend(self.key_of(Located::CollectionHeading));
             }
         } else if g == about::ABOUT_GROUP {
@@ -2421,7 +2424,7 @@ impl DetailScreen {
             Located::Related(i) => d.is_some_and(|d| i < d.related.len()),
             Located::Extras(i) => d.is_some_and(|d| i < extras::len(d)),
             Located::Collection(i) => d.is_some_and(|d| i < collection::len(d)),
-            Located::CollectionHeading => d.is_some_and(|d| collection::len(d) > 0),
+            Located::CollectionHeading => d.is_some_and(|d| collection::len(d) > 0 && collection::linked(d)),
             Located::Cast(i) => d.is_some_and(|d| i < d.credits_len()),
             Located::About(0) => d.is_some(),
             Located::About(1) => d.is_some() && self.tracks_available(meta),
@@ -2650,14 +2653,13 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Machine<H> for
                     .current
                     .filter(|k| k.entry == self.entry)
                     .and_then(|k| self.locate(k.elem, meta))
-                    .is_some_and(|located| {
-                        matches!(
-                            located,
-                            Located::Season(_)
-                                | Located::Episode(_, episodes::Row::Still)
-                                | Located::Related(_)
-                                | Located::Collection(_)
-                        )
+                    .is_some_and(|located| match located {
+                        Located::Season(_) | Located::Episode(_, episodes::Row::Still) => true,
+                        // a shelf card whose item the menu has rows for (not a title no server holds)
+                        Located::Related(_) | Located::Collection(_) => self
+                            .focused_related(cx.focus.current, meta)
+                            .is_some_and(crate::registry::item_has_menu),
+                        _ => false,
                     });
                 if supported {
                     self.provisional = false;
@@ -3192,7 +3194,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
                         self.collection.draw(
                             f,
                             below_hero,
-                            &self.cards(cards::Which::Collection, d),
+                            &self.cards(cards::Which::Collection, d).images_from(self.image_source(meta)),
                             self.shelf_frame(7, d, top + related::LABEL_H),
                         );
                     }
@@ -3201,7 +3203,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
                         self.related.draw(
                             f,
                             below_hero,
-                            &self.cards(cards::Which::Related, d),
+                            &self.cards(cards::Which::Related, d).images_from(self.image_source(meta)),
                             self.shelf_frame(3, d, top + related::LABEL_H),
                         );
                     }
@@ -3887,7 +3889,7 @@ impl DetailScreen {
             // real draw by `no_shelf_card_stop_overlaps_the_hero_season_episode_or_about_stops`).
             // The heading is the one stop that DOES overlap the cards, and it wins them by being
             // registered after (`LinkedHeading::stop`).
-            if collection::len(d) > 0 {
+            if collection::len(d) > 0 && collection::linked(d) {
                 elems.push((collection::HEADING_ELEM, Activate::Direct));
             }
             elems.push((about::CARD_ELEM, Activate::Press));
@@ -5201,18 +5203,14 @@ impl DetailScreen {
                     .detail(meta)
                     .map(|d| related::action(d, local))
                     .unwrap_or(related::Action::None);
-                if let related::Action::OpenDetail(sid, rk) = action {
-                    self.content(fx, ContentReq::Push(ContentArg::Detail { sid, rk }));
-                }
+                self.open_card(action, fx);
             }
             Some(Located::Collection(_)) => {
                 let action = self
                     .detail(meta)
                     .map(|d| collection::action(d, local))
                     .unwrap_or(related::Action::None);
-                if let related::Action::OpenDetail(sid, rk) = action {
-                    self.content(fx, ContentReq::Push(ContentArg::Detail { sid, rk }));
-                }
+                self.open_card(action, fx);
             }
             Some(Located::CollectionHeading) => {
                 if let Some(target) = self.detail(meta).and_then(collection::target) {
@@ -5570,6 +5568,16 @@ impl DetailScreen {
 
     fn content<H: ContentLike>(&self, fx: &mut Effects<'_, H>, req: ContentReq) {
         fx.push(Fx::App(AppFx::Content(req)));
+    }
+
+    /// OK on a Related or collection card: its server's Detail, or a title no server holds its own
+    /// catalog page (discussion #1659).
+    fn open_card<H: ContentLike>(&self, action: related::Action, fx: &mut Effects<'_, H>) {
+        match action {
+            related::Action::OpenDetail(sid, rk) => self.content(fx, ContentReq::Push(ContentArg::Detail { sid, rk })),
+            related::Action::OpenCatalog(hex) => self.content(fx, ContentReq::Push(ContentArg::Catalog { hex })),
+            related::Action::None => {}
+        }
     }
 
 }

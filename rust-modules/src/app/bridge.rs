@@ -2226,8 +2226,11 @@ impl Bridge<'_> {
             return Some(strip_menu_arg(plx_plex::plex::ServerId::UNSET, "",
                 ItemMenuKind::WatchlistAdd { hex }, entry, ret.focus, Some(rect)));
         }
-        if let Some(page) = screen.downcast_ref::<plx_screens::detail::DetailScreen>() {
-            let sid = match &e.arg { AppArg::Content(ContentArg::Detail { sid, .. }) => *sid, _ => return None };
+        // A catalog page (a title no server holds) has no hero menu, season or episode of a server's;
+        // its Related shelves' cards are the card path's below.
+        if let Some((page, sid)) = screen.downcast_ref::<plx_screens::detail::DetailScreen>()
+            .zip(match &e.arg { AppArg::Content(ContentArg::Detail { sid, .. }) => Some(*sid), _ => None })
+        {
             let rect = page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn);
             let meta = <AppHost as plx_screens::registry::MetadataLike>::metadata(&cx);
             if let Some((rk, kind)) = d.nav.instance_of(entry).and_then(|opener| page.hero_overflow(ret.focus, meta, opener)) {
@@ -2690,10 +2693,22 @@ impl Bridge<'_> {
     }
 
     /// The catalog page mounted (or read again) for `hex`: the store's `open` handed
-    /// `watchlist_input()`, then its read started in this call.
+    /// `watchlist_input()` and its related read handed the Watchlist's snapshot of the servers
+    /// ([`Self::catalog_related`]), then both reads started in this call.
     pub(crate) fn catalog_open(&mut self, hex: [u8; 12]) {
         let input = self.catalog_input();
         { let _step = plx_base::step::StepScope::enter(); self.stores.catalog.open(hex, &input); }
+        self.catalog_related();
+    }
+
+    /// Read the open catalog title's Related shelves (discussion #1659) against the servers the
+    /// Watchlist matches copies on: the same snapshot of the roster its page reads (`watchlist_pump`),
+    /// which says which servers are reachable and in what order a copy is opened. The job is started
+    /// in this call.
+    fn catalog_related(&mut self) {
+        super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
+        let servers = self.store_runner.watchlist_snapshot(&self.retained.client_keys, &mut self.retained.watchlist_capture);
+        { let _step = plx_base::step::StepScope::enter(); self.stores.catalog.read_related(servers); }
         self.start_store_jobs_of(StoreId::Catalog);
     }
 
@@ -3099,6 +3114,8 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
             arg if arg.is_library_family() => self.stores.library_held_keys(),
             AppArg::Search => self.stores.search.held_keys(),
             AppArg::Watchlist => self.stores.watchlist.held_keys(),
+            // The catalog page of a title no server holds: the server cards of its Related shelves.
+            AppArg::Content(ContentArg::Catalog { hex }) => self.stores.catalog.held_keys(hex),
             AppArg::Content(content @ (ContentArg::Person { .. } | ContentArg::Filmography { .. })) =>
                 self.stores.person.held_keys(content),
             AppArg::Content(content @ ContentArg::Collection(_)) => self.stores.collection.held_keys(content),

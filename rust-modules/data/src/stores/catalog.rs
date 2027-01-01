@@ -9,6 +9,16 @@
 //! another profile is dropped. The page never touches the metadata store: a catalog title has no
 //! server item.
 //!
+//! **The Related shelves are a second read of the same title** (discussion #1659): the host hands
+//! [`CatalogStore::read_related`] the Watchlist's snapshot of the servers right after `open`, and
+//! one [`StoreJob::CatalogRelated`] reads the related list, its collection and similar-titles hubs
+//! and which of their titles the servers hold (`catalog::read_related`). It lands on its own mailbox
+//! and its own request id, whichever of the two reads lands first: rows that land before the record
+//! wait for it, and are put on the record's page (`CatalogRecord::detail`) the moment both are in.
+//! A watch change on a server card reaches it as it reaches a server page's shelves
+//! ([`CatalogStore::apply_edit`]), and the cards a server holds are the page's keys for a read-back
+//! ([`CatalogStore::held_keys`]).
+//!
 //! **Every job is answered once, a refusal included.** A job the runner never started (the thread
 //! ceiling) answers [`Outcome::NotStarted`] through the port's `refused`: the next pump takes it,
 //! marks the request owed and asks again after [`RETRY_FRAMES`]. A read that panics lands as the
@@ -16,8 +26,12 @@
 
 use super::watchlist::{Status, WatchlistStore};
 use super::{StoreId, StoreJob};
-use crate::catalog::{record_of, CatalogIo, LiveCatalogIo, Load, Membership};
+use super::watchlist_job::Snapshot;
+use crate::catalog::{read_related, record_of, CatalogIo, HeldRows, LiveCatalogIo, LiveHeldRows, Load, Membership};
+use crate::metadata::RelatedRows;
+use crate::watchlist::model::Reach;
 use crate::watchlist::{encode_hex, WatchlistAuth, WatchlistInput};
+use plx_plex::plex::{Client, KeyedClients, ServerId};
 use plx_plex::plex::session::CurrentProfile;
 use plx_machine::job::{Job, Port};
 use plx_machine::machine::{Addr, MachineId, RequestId};
@@ -28,7 +42,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Frames a refused job waits before the next try. A refused job never blocks a frame.
-const RETRY_FRAMES: u32 = 120;
+pub(crate) const RETRY_FRAMES: u32 = 120;
 
 /// What a job brings back to the mailbox, whichever way it ended.
 enum Outcome {
@@ -45,18 +59,29 @@ struct Landing {
     outcome: Outcome,
 }
 
-#[derive(Default)]
-struct Mailbox {
-    mail: Mutex<VecDeque<Landing>>,
+/// A related job's answer, tagged with the request it answers: the rows, `None` for a read that
+/// failed, or the job never started.
+struct RelatedLanding {
+    req: u32,
+    outcome: Option<Option<RelatedRows>>,
 }
 
-impl Mailbox {
-    fn post(&self, landing: Landing) {
-        self.mail.lock().unwrap_or_else(|e| e.into_inner()).push_back(landing);
+struct Mailbox<T> {
+    mail: Mutex<VecDeque<T>>,
+}
 
+impl<T> Default for Mailbox<T> {
+    fn default() -> Self {
+        Self { mail: Mutex::new(VecDeque::new()) }
+    }
+}
+
+impl<T> Mailbox<T> {
+    fn post(&self, landing: T) {
+        self.mail.lock().unwrap_or_else(|e| e.into_inner()).push_back(landing);
     }
 
-    fn take_all(&self) -> Vec<Landing> {
+    fn take_all(&self) -> Vec<T> {
         self.mail.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
     }
 }
@@ -99,7 +124,7 @@ pub struct CatalogAnswer(Load);
 /// pumps. Two ports are equal when they reach the same mailbox.
 #[derive(Clone)]
 pub struct CatalogPort {
-    mailbox: Arc<Mailbox>,
+    mailbox: Arc<Mailbox<Landing>>,
     io: Arc<dyn CatalogIo>,
 }
 
@@ -155,6 +180,105 @@ pub fn finish_catalog_job(port: &CatalogPort, addr: Addr, req: CatalogReq) {
     port.done(addr, CatalogAnswer(load));
 }
 
+/// The related read a [`StoreJob::CatalogRelated`] carries: the identity and title of the record's
+/// read, and the Watchlist's snapshot of the servers (their keys, which are reachable, and the copy
+/// order), which the guid lookup reads through. The request id is the job's address.
+#[derive(Clone)]
+pub struct CatalogRelatedReq {
+    auth: WatchlistAuth,
+    hex: [u8; 12],
+    servers: Snapshot,
+}
+
+impl PartialEq for CatalogRelatedReq {
+    /// As [`CatalogReq`]'s, and the same snapshot.
+    fn eq(&self, other: &Self) -> bool {
+        self.hex == other.hex && self.servers == other.servers
+            && self.auth.client_id == other.auth.client_id
+            && self.auth.credential == other.auth.credential
+            && self.auth.generation == other.auth.generation
+    }
+}
+
+impl std::fmt::Debug for CatalogRelatedReq {
+    /// Never the credential.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CatalogRelatedReq(servers {:?} gen {})", self.servers.roster(), self.auth.generation)
+    }
+}
+
+/// A related read's answer, opaque to the runner: the rows, or `None` for a read that failed.
+pub struct CatalogRelatedAnswer(Option<RelatedRows>);
+
+/// Where a related job's ONE answer goes: the related mailbox as it was when the job was emitted
+/// (a later `open`, `read_related` or `reset` holds a new one), and the store's plex.tv seam. Two
+/// ports are equal when they reach the same mailbox.
+#[derive(Clone)]
+pub struct CatalogRelatedPort {
+    mailbox: Arc<Mailbox<RelatedLanding>>,
+    io: Arc<dyn CatalogIo>,
+}
+
+impl PartialEq for CatalogRelatedPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.mailbox, &other.mailbox)
+    }
+}
+
+impl std::fmt::Debug for CatalogRelatedPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CatalogRelatedPort({:p})", Arc::as_ptr(&self.mailbox))
+    }
+}
+
+impl Port<CatalogRelatedAnswer> for CatalogRelatedPort {
+    fn done(&self, addr: Addr, out: CatalogRelatedAnswer) {
+        self.mailbox.post(RelatedLanding { req: addr.req.0, outcome: Some(out.0) });
+    }
+
+    fn refused(&self, addr: Addr) {
+        self.mailbox.post(RelatedLanding { req: addr.req.0, outcome: None });
+    }
+}
+
+/// The job's IO body: the related read through the port's plex.tv seam and the live guid lookup on
+/// the clients the request's snapshot keyed (`lookup` is the registry read the runner injects), posted
+/// to `port` OUTSIDE the `catch_unwind` guard, so a read that panics lands as a failed one.
+pub fn finish_catalog_related_job(port: &CatalogRelatedPort, addr: Addr, lookup: fn(ServerId) -> Option<&'static Client>,
+    req: CatalogRelatedReq)
+{
+    let servers = LiveHeldRows { clients: KeyedClients::new(&req.servers.keys, lookup) };
+    finish_catalog_related_with(port, addr, &servers, &req);
+}
+
+/// [`finish_catalog_related_job`] over any [`HeldRows`]: what a data test runs a job with. The
+/// servers are asked in the Watchlist's copy order, reachable ones only.
+pub(crate) fn finish_catalog_related_with(port: &CatalogRelatedPort, addr: Addr, servers: &dyn HeldRows, req: &CatalogRelatedReq) {
+    let mut ranked: Vec<ServerId> = req.servers.roster().into_iter().filter(|s| req.servers.reachable(*s)).collect();
+    ranked.sort_by_key(|s| req.servers.copy_rank(*s));
+    let rows = catch_unwind(AssertUnwindSafe(|| read_related(&*port.io, servers, &ranked, &req.auth, &encode_hex(&req.hex))))
+        .unwrap_or_else(|_| {
+            plx_base::eventlog::log("catalog: the related read panicked; the page shows no related shelves");
+            None
+        });
+    port.done(addr, CatalogRelatedAnswer(rows));
+}
+
+/// Where the open title's related read stands: one field, written by `open`, `reset`,
+/// [`CatalogStore::read_related`] and the pump.
+enum RelatedRead {
+    /// Nothing asked for the open title (no title, no identity, or the host has not asked yet).
+    Idle,
+    /// The job for the request is out.
+    Asked(CatalogRelatedReq),
+    /// The runner refused the job: it is asked again once `wait` runs out.
+    Owed { wait: u32, ask: CatalogRelatedReq },
+    /// The rows landed before the record: they go on it when it lands.
+    Landed(Box<RelatedRows>),
+    /// The rows are on the record, or the read failed (`failed`): nothing more is asked for this open.
+    Settled { failed: bool },
+}
+
 pub struct CatalogStore {
     /// The title the page is about, set by `open`.
     pub hex: Option<[u8; 12]>,
@@ -169,7 +293,10 @@ pub struct CatalogStore {
     /// emits a new job after [`RETRY_FRAMES`].
     owed: bool,
     retry: u32,
-    mailbox: Arc<Mailbox>,
+    mailbox: Arc<Mailbox<Landing>>,
+    related: RelatedRead,
+    related_req: u32,
+    related_mailbox: Arc<Mailbox<RelatedLanding>>,
     /// The jobs the step has emitted and nobody has taken to a runner yet ([`Self::take_jobs`]).
     jobs: Vec<StoreJob>,
     notice_gen: AtomicU32,
@@ -195,6 +322,9 @@ impl CatalogStore {
             owed: false,
             retry: 0,
             mailbox: Arc::new(Mailbox::default()),
+            related: RelatedRead::Idle,
+            related_req: 0,
+            related_mailbox: Arc::new(Mailbox::default()),
             jobs: Vec::new(),
             notice_gen: AtomicU32::new(0),
             notice_dirty: AtomicBool::new(false),
@@ -234,6 +364,7 @@ impl CatalogStore {
         // taken to a runner belonged to the retired request and goes with it.
         self.mailbox = Arc::new(Mailbox::default());
         self.jobs.clear();
+        self.forget_related();
         if self.auth.is_some() {
             self.start();
         } else {
@@ -255,7 +386,117 @@ impl CatalogStore {
         self.load = Load::Loading;
         self.mailbox = Arc::new(Mailbox::default());
         self.jobs.clear();
+        self.forget_related();
         self.bump();
+    }
+
+    /// The related read of the open title is forgotten (a new title, a reset): a landing still owed
+    /// to it lands into a mailbox nobody pumps.
+    fn forget_related(&mut self) {
+        self.related = RelatedRead::Idle;
+        self.related_req = self.related_req.wrapping_add(1);
+        self.related_mailbox = Arc::new(Mailbox::default());
+    }
+
+    /// **Read the open title's Related shelves**, matched against the servers `servers` holds (the
+    /// Watchlist's snapshot of the roster, which says which are reachable and in what order a copy is
+    /// opened). The host calls it right after [`Self::open`] (`Bridge::catalog_open`) and when a
+    /// failed read is owed again; it does NOT start the job it emitted. A title with no identity to
+    /// ask as asks nothing, as its record read does.
+    pub fn read_related(&mut self, servers: Snapshot) {
+        let (Some(hex), Some(auth)) = (self.hex, self.auth.clone()) else {
+            self.related = RelatedRead::Idle;
+            return;
+        };
+        self.forget_related();
+        self.jobs.retain(|j| !matches!(j, StoreJob::CatalogRelated(..)));
+        self.ask_related(CatalogRelatedReq { auth, hex, servers });
+    }
+
+    fn ask_related(&mut self, ask: CatalogRelatedReq) {
+        let port = CatalogRelatedPort { mailbox: Arc::clone(&self.related_mailbox), io: Arc::clone(&self.io) };
+        let addr = catalog_addr(self.related_req);
+        self.jobs.push(StoreJob::CatalogRelated(Job { addr, req: ask.clone() }, port));
+        self.related = RelatedRead::Asked(ask);
+    }
+
+    /// Did the open title's related read fail (so a re-read owes it again)?
+    pub fn related_failed(&self) -> bool {
+        matches!(self.related, RelatedRead::Settled { failed: true })
+    }
+
+    /// Put rows that landed before the record on it, now that it is in. Returns whether it did.
+    fn fold_related(&mut self) -> bool {
+        let RelatedRead::Landed(_) = self.related else { return false };
+        let Load::Loaded(record) = &mut self.load else { return false };
+        let RelatedRead::Landed(rows) = std::mem::replace(&mut self.related, RelatedRead::Settled { failed: false }) else {
+            return false;
+        };
+        record.set_related(*rows);
+        true
+    }
+
+    /// The related job's retry and landing, in the frame pass. A landing for another request is
+    /// dropped, and so is one for a profile that is gone (the record's own landing re-opens the title,
+    /// which asks again). Returns whether the page changed.
+    fn pump_related(&mut self, profile: &CurrentProfile) -> bool {
+        if let RelatedRead::Owed { wait, ask } = &mut self.related {
+            if *wait > 1 {
+                *wait -= 1;
+            } else {
+                let ask = ask.clone();
+                self.ask_related(ask);
+            }
+        }
+        let mut changed = false;
+        for landing in self.related_mailbox.take_all() {
+            if landing.req != self.related_req {
+                continue;
+            }
+            let RelatedRead::Asked(ask) = &self.related else { continue };
+            let Some(rows) = landing.outcome else {
+                // Nothing was asked and nothing is shown: owe the request, wait out the ladder.
+                self.related = RelatedRead::Owed { wait: RETRY_FRAMES, ask: ask.clone() };
+                continue;
+            };
+            if !ask.auth.is_current(profile) {
+                continue;
+            }
+            self.related = match rows {
+                Some(rows) => RelatedRead::Landed(Box::new(rows)),
+                None => RelatedRead::Settled { failed: true },
+            };
+            changed |= self.fold_related();
+        }
+        changed
+    }
+
+    /// A watch change (a press, a stop, a read-back) on the open title's page: the server cards of
+    /// its Related shelves it covers wear their new state, as a server page's do
+    /// (`metadata::patch_shelf_tiles`). Returns whether one changed; a change raises the notice.
+    pub fn apply_edit(&mut self, at: &crate::viewstate::ViewAt, edit: crate::viewstate::ViewEdit) -> bool {
+        // A catalog card has no watch state: a change that names no server is about none of them.
+        if !at.sid.is_set() {
+            return false;
+        }
+        let Load::Loaded(record) = &mut self.load else { return false };
+        let changed = crate::metadata::patch_shelf_tiles(&mut record.detail, at, edit);
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
+    /// The server cards the page of the title `hex` holds, for a read-back: its Related shelves' cards a
+    /// server holds, while `hex` is the open title. A catalog card names no server and is owed nothing.
+    pub fn held_keys(&self, hex: &[u8; 12]) -> super::HeldKeys {
+        let mut keys = super::HeldKeys::new();
+        if let (Load::Loaded(record), true) = (&self.load, self.hex.as_ref() == Some(hex)) {
+            for tile in crate::metadata::shelf_tiles(&record.detail).filter(|t| t.sid.is_set()) {
+                super::push_held(&mut keys, tile.sid, &tile.rk);
+            }
+        }
+        keys
     }
 
     /// Emit the job that reads the open title as the identity `open` took from its input.
@@ -331,8 +572,10 @@ impl CatalogStore {
                 return true;
             }
             self.load = load;
+            self.fold_related();
             changed = true;
         }
+        changed |= self.pump_related(profile);
         if changed {
             self.bump();
         }
@@ -356,6 +599,13 @@ impl CatalogStore {
             membership: self.membership(watchlist),
             art_server: watchlist.view().art_server(),
         }
+    }
+
+    /// The page of `hex` with `record` landed, as a test puts it.
+    #[cfg(test)]
+    pub(crate) fn install_for_test(&mut self, hex: [u8; 12], record: crate::catalog::CatalogRecord) {
+        self.hex = Some(hex);
+        self.load = Load::Loaded(Box::new(record));
     }
 
     /// Is the open title on the signed-in profile's Watchlist? Read from the watchlist store,
