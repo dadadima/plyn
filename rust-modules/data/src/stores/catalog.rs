@@ -602,8 +602,8 @@ impl CatalogStore {
     }
 
     /// The page of `hex` with `record` landed, as a test puts it.
-    #[cfg(test)]
-    pub(crate) fn install_for_test(&mut self, hex: [u8; 12], record: crate::catalog::CatalogRecord) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn install_for_test(&mut self, hex: [u8; 12], record: crate::catalog::CatalogRecord) {
         self.hex = Some(hex);
         self.load = Load::Loaded(Box::new(record));
     }
