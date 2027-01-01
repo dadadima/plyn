@@ -1539,7 +1539,20 @@ impl DetailScreen {
 
     /// Whether the restore under way waits for a Related window to open.
     fn restore_related_pending(&self, meta: Page<'_>) -> bool {
-        self.restore_intent.as_ref().zip(self.detail(meta)).is_some_and(|(intent, d)| Self::related_pending(d, intent))
+        self.restore_intent.as_ref().is_some_and(|intent| {
+            self.detail(meta).is_some_and(|d| Self::related_pending(d, intent)) || self.shelves_pending(intent, meta)
+        })
+    }
+
+    /// Whether a restore onto the Related or collection shelf waits for the shelves themselves: a
+    /// catalog page's (a title no server holds, discussion #1659) land from their own read after the
+    /// record (`Page::related_pending`), so BACK onto the card the viewer left waits for it, as a
+    /// restore onto a Related tail card waits for its window. A read that settles, failed included,
+    /// ends the wait.
+    fn shelves_pending(&self, intent: &RestoreIntent, meta: Page<'_>) -> bool {
+        let section = intent.spot.section;
+        (section == section::SectionId::Related.raw() || section == section::SectionId::Collections.raw())
+            && meta.related_pending(self.sid, &self.rk)
     }
 
     /// The Related card a restore onto the tail seats on once its window is open, for a page whose
@@ -1568,6 +1581,9 @@ impl DetailScreen {
             meta.season_loading(),
         ) != season::RestoreStep::Ready
         {
+            return None;
+        }
+        if self.shelves_pending(intent, meta) {
             return None;
         }
         let clamp = |col: i32, len: usize| (col.max(0) as usize).min(len.saturating_sub(1));

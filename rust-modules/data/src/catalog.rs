@@ -139,6 +139,9 @@ pub struct CatalogView<'a> {
     /// The reachable server whose photo transcoder fetches the record's images (the Watchlist's
     /// `art_server`: current, then owned, then roster order); `None` draws the neutral ground.
     pub art_server: Option<plx_plex::plex::ServerId>,
+    /// The title's Related shelves are still to land (their own read, after the record: a restore onto
+    /// one of them waits for it, `detail::Page::related_pending`). False when none was asked.
+    pub related_pending: bool,
 }
 
 impl<'a> CatalogView<'a> {
@@ -197,7 +200,7 @@ pub use ports::{LiveCatalogIo, LiveHeldRows};
 
 #[path = "catalog_related.rs"]
 mod related;
-pub use related::{read_related, related_rows, SIMILAR_HUB};
+pub use related::{read_related, related_rows, RelatedAnswer, SIMILAR_HUB};
 
 /// The page's record from the service's item. The page opens for a title no reachable server
 /// holds, so a released title reads "not on any server" and one whose date is still ahead reads

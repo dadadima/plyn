@@ -104,12 +104,14 @@ pub(super) struct TestCatalog {
     pub tile: Option<plx_data::catalog::CatalogStatus>,
     pub membership: plx_data::catalog::Membership,
     pub art_server: Option<ServerId>,
+    /// The title's Related read is still out (`CatalogView::related_pending`).
+    pub related_pending: bool,
 }
 
 impl TestCatalog {
     fn view(&self) -> plx_data::catalog::CatalogView<'_> {
         plx_data::catalog::CatalogView { hex: Some(self.hex), load: &self.load, tile: self.tile,
-            membership: self.membership, art_server: self.art_server }
+            membership: self.membership, art_server: self.art_server, related_pending: self.related_pending }
     }
 }
 

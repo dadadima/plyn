@@ -27,8 +27,7 @@
 use super::watchlist::{Status, WatchlistStore};
 use super::{StoreId, StoreJob};
 use super::watchlist_job::Snapshot;
-use crate::catalog::{read_related, record_of, CatalogIo, HeldRows, LiveCatalogIo, LiveHeldRows, Load, Membership};
-use crate::metadata::RelatedRows;
+use crate::catalog::{read_related, record_of, CatalogIo, HeldRows, LiveCatalogIo, LiveHeldRows, Load, Membership, RelatedAnswer};
 use crate::watchlist::model::Reach;
 use crate::watchlist::{encode_hex, WatchlistAuth, WatchlistInput};
 use plx_plex::plex::{Client, KeyedClients, ServerId};
@@ -59,11 +58,11 @@ struct Landing {
     outcome: Outcome,
 }
 
-/// A related job's answer, tagged with the request it answers: the rows, `None` for a read that
+/// A related job's answer, tagged with the request it answers: the answer, `None` for a read that
 /// failed, or the job never started.
 struct RelatedLanding {
     req: u32,
-    outcome: Option<Option<RelatedRows>>,
+    outcome: Option<Option<RelatedAnswer>>,
 }
 
 struct Mailbox<T> {
@@ -207,8 +206,8 @@ impl std::fmt::Debug for CatalogRelatedReq {
     }
 }
 
-/// A related read's answer, opaque to the runner: the rows, or `None` for a read that failed.
-pub struct CatalogRelatedAnswer(Option<RelatedRows>);
+/// A related read's answer, opaque to the runner: the shelves, or `None` for a read that failed.
+pub struct CatalogRelatedAnswer(Option<RelatedAnswer>);
 
 /// Where a related job's ONE answer goes: the related mailbox as it was when the job was emitted
 /// (a later `open`, `read_related` or `reset` holds a new one), and the store's plex.tv seam. Two
@@ -273,10 +272,11 @@ enum RelatedRead {
     Asked(CatalogRelatedReq),
     /// The runner refused the job: it is asked again once `wait` runs out.
     Owed { wait: u32, ask: CatalogRelatedReq },
-    /// The rows landed before the record: they go on it when it lands.
-    Landed(Box<RelatedRows>),
-    /// The rows are on the record, or the read failed (`failed`): nothing more is asked for this open.
-    Settled { failed: bool },
+    /// The answer landed before the record: it goes on it when it lands.
+    Landed(Box<RelatedAnswer>),
+    /// The rows are on the record, or the read failed. `owed`: the read failed or was only part
+    /// answered ([`RelatedAnswer::complete`]), and the page's next re-read asks again.
+    Settled { owed: bool },
 }
 
 pub struct CatalogStore {
@@ -420,19 +420,29 @@ impl CatalogStore {
         self.related = RelatedRead::Asked(ask);
     }
 
-    /// Did the open title's related read fail (so a re-read owes it again)?
-    pub fn related_failed(&self) -> bool {
-        matches!(self.related, RelatedRead::Settled { failed: true })
+    /// Does the open title's related read owe a re-read (it failed, or was only part answered)?
+    pub fn related_owed(&self) -> bool {
+        matches!(self.related, RelatedRead::Settled { owed: true })
     }
 
-    /// Put rows that landed before the record on it, now that it is in. Returns whether it did.
+    /// Is the open title's related read still to reach its page (out, owed a retry, or landed before
+    /// the record)? A restore onto its shelves waits for it (`CatalogView::related_pending`).
+    fn related_pending(&self) -> bool {
+        match self.related {
+            RelatedRead::Asked(_) | RelatedRead::Owed { .. } | RelatedRead::Landed(_) => true,
+            RelatedRead::Idle | RelatedRead::Settled { .. } => false,
+        }
+    }
+
+    /// Put an answer that landed before the record on it, now that it is in. Returns whether it did.
     fn fold_related(&mut self) -> bool {
-        let RelatedRead::Landed(_) = self.related else { return false };
+        let RelatedRead::Landed(answer) = &self.related else { return false };
+        let owed = !answer.complete;
         let Load::Loaded(record) = &mut self.load else { return false };
-        let RelatedRead::Landed(rows) = std::mem::replace(&mut self.related, RelatedRead::Settled { failed: false }) else {
+        let RelatedRead::Landed(answer) = std::mem::replace(&mut self.related, RelatedRead::Settled { owed }) else {
             return false;
         };
-        record.set_related(*rows);
+        record.set_related(answer.rows);
         true
     }
 
@@ -463,8 +473,8 @@ impl CatalogStore {
                 continue;
             }
             self.related = match rows {
-                Some(rows) => RelatedRead::Landed(Box::new(rows)),
-                None => RelatedRead::Settled { failed: true },
+                Some(answer) => RelatedRead::Landed(Box::new(answer)),
+                None => RelatedRead::Settled { owed: true },
             };
             changed |= self.fold_related();
         }
@@ -598,6 +608,7 @@ impl CatalogStore {
             tile: self.tile_status(watchlist),
             membership: self.membership(watchlist),
             art_server: watchlist.view().art_server(),
+            related_pending: self.related_pending(),
         }
     }
 

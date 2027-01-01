@@ -173,12 +173,14 @@ fn the_read_asks_two_hubs_then_the_servers_in_copy_order() {
     servers.holds.insert((s(1), sequel.clone()), server_card(s(1), "11", "Sequel on 1", false, 0));
     servers.holds.insert((s(2), sequel.clone()), server_card(s(2), "22", "Sequel on 2", false, 0));
     servers.holds.insert((s(2), format!("plex://show/{SHOW}")), server_card(s(2), "23", "Show on 2", false, 0));
-    let rows = read_related(&tv, &servers, &[s(3), s(2), s(1)], &auth(), PAGE).expect("the list was read");
+    let answer = read_related(&tv, &servers, &[s(3), s(2), s(1)], &auth(), PAGE).expect("the list was read");
+    assert!(!answer.complete, "server 3 did not answer: the answer is incomplete, and a re-read asks again");
+    let rows = &answer.rows;
 
     assert_eq!(*tv.asked.lock().unwrap(), [format!("related {PAGE}"),
         format!("/library/metadata/{PAGE}/collection-dddddddddddddddddddddd01"), format!("/library/metadata/{PAGE}/{SIMILAR_HUB}")],
         "the collection and the similar titles only");
-    let (members, related) = keys(&rows);
+    let (members, related) = keys(rows);
     assert_eq!(members, [(ServerId::UNSET, PAGE.into()), (s(2), "22".into())], "the first server in copy order that holds it");
     assert_eq!(related, [(ServerId::UNSET, LIKE_A.into()), (s(2), "23".into())]);
     let asked = servers.asked.lock().unwrap();
@@ -194,11 +196,25 @@ fn the_read_asks_two_hubs_then_the_servers_in_copy_order() {
 fn a_failed_list_fails_the_read_and_a_failed_hub_empties_its_shelf() {
     let failed = Tv { hubs: None, ..Default::default() };
     assert!(read_related(&failed, &Servers::default(), &[s(1)], &auth(), PAGE).is_none());
+    let whole = read_related(&tv(), &Servers::default(), &[s(1)], &auth(), PAGE).unwrap();
+    assert!(whole.complete, "both hubs and the server answered");
     let mut tv = tv();
     tv.items.remove(&format!("/library/metadata/{PAGE}/collection-dddddddddddddddddddddd01"));
-    let rows = read_related(&tv, &Servers::default(), &[s(1)], &auth(), PAGE).unwrap();
-    assert!(rows.collection.is_none());
-    assert_eq!(keys(&rows).1, [(ServerId::UNSET, LIKE_A.into()), (ServerId::UNSET, SHOW.into())]);
+    let answer = read_related(&tv, &Servers::default(), &[s(1)], &auth(), PAGE).unwrap();
+    assert!(!answer.complete, "a hub that could not be read is asked again");
+    assert!(answer.rows.collection.is_none());
+    assert_eq!(keys(&answer.rows).1, [(ServerId::UNSET, LIKE_A.into()), (ServerId::UNSET, SHOW.into())]);
+}
+
+/// **A catalog page's collection holds every member the hub answered**, not the server page's
+/// preview: its heading opens no collection page, so the shelf is the only way to a member.
+#[test]
+fn a_catalog_collection_holds_every_member() {
+    let members: Vec<WatchItem> = (0..crate::metadata::COLLECTION_PREVIEW + 5)
+        .map(|i| movie(&format!("eeeeeeeeeeeeeeeeeeee{i:04}"), &format!("Part {i}"))).collect();
+    let rows = related_rows(PAGE, Some(("Long Saga".into(), members)), &[], &HashMap::new());
+    let c = rows.collection.expect("a shelf");
+    assert_eq!((c.members.len(), c.count), (crate::metadata::COLLECTION_PREVIEW + 5, crate::metadata::COLLECTION_PREVIEW + 5));
 }
 
 // ---- the store ----------------------------------------------------------------------------------
@@ -300,7 +316,8 @@ fn the_related_rows_reach_the_page_whichever_read_lands_first() {
         let members: Vec<_> = crate::metadata::shelf_tiles(d).map(|m| (m.sid, m.rk.as_str())).collect();
         assert_eq!(members, [(ServerId::UNSET, LIKE_A), (ServerId::UNSET, SHOW), (ServerId::UNSET, PAGE), (s(2), "22")],
             "related_first={related_first}");
-        assert!(!store.related_failed());
+        assert!(!store.related_owed(), "every read answered: nothing owed");
+        assert!(!store.view(&crate::stores::watchlist::WatchlistStore::default()).related_pending, "landed: nothing to wait for");
         assert!(servers.asked.lock().unwrap().iter().all(|(sid, _, _)| *sid != s(3)), "an unreachable server is not asked");
         servers.asked.lock().unwrap().clear();
     }
@@ -313,10 +330,24 @@ fn the_related_rows_reach_the_page_whichever_read_lands_first() {
 fn a_failed_read_is_owed_again_a_refused_one_retried_and_a_stale_one_dropped() {
     let mut store = CatalogStore::with_io(Arc::new(Both(Tv { hubs: None, ..Default::default() })));
     let (record, related) = opened(&mut store);
+    let watchlist = crate::stores::watchlist::WatchlistStore::default();
     run_record(record);
+    store.pump(&profile());
+    assert!(store.view(&watchlist).related_pending, "the record is in, its shelves are still out: a restore onto them waits");
     run_related(related, &Servers::default());
     store.pump(&profile());
-    assert!(store.related_failed() && page(&store).is_some_and(|d| d.related.is_empty()));
+    assert!(store.related_owed() && page(&store).is_some_and(|d| d.related.is_empty()));
+    assert!(!store.view(&watchlist).related_pending, "a failed read is nothing to wait for");
+
+    // A server that did not answer: the shelves are shown as far as they could be read, and owed again.
+    let mut store = CatalogStore::with_io(Arc::new(Both(tv())));
+    let (record, related) = opened(&mut store);
+    run_record(record);
+    run_related(related, &Servers { silent: vec![s(2)], ..held_sequel() });
+    store.pump(&profile());
+    assert!(store.related_owed(), "a partial answer is asked again");
+    assert!(page(&store).is_some_and(|d| crate::metadata::shelf_tiles(d).all(|m| !m.sid.is_set())),
+        "the silent server's copy reads as a catalog card until then");
 
     let mut store = CatalogStore::with_io(Arc::new(Both(tv())));
     let (record, related) = opened(&mut store);
@@ -336,7 +367,7 @@ fn a_failed_read_is_owed_again_a_refused_one_retried_and_a_stale_one_dropped() {
     store.open(decode_hex(LIKE_A).unwrap(), &crate::watchlist::WatchlistInput::for_test(1));
     run_related(related, &held_sequel());
     store.pump(&profile());
-    assert!(!store.related_failed() && page(&store).is_none(), "the old title's rows reach nothing");
+    assert!(!store.related_owed() && page(&store).is_none(), "the old title's rows reach nothing");
 }
 
 /// **A watch change reaches the server cards of the shelves, as on a server page**, and only they
