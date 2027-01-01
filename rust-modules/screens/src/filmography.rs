@@ -967,8 +967,9 @@ impl<H: ContentLike + PersonLike> Focusable<H> for FilmographyScreen {
     }
 
     /// `filmography.tab.<i>` (a department's pill, by its position) and `filmography.row.<i>` (a
-    /// credit of the open department, by its position). A credit's subject is the ratingKey of the
-    /// copy a server holds, when it has one.
+    /// credit of the open department, by its position). A credit's subject is the title its OK opens:
+    /// the ratingKey of the copy a server holds, else its Plex catalog id (the catalog page's, whose
+    /// ratingKey on plex.tv it is). A credit with neither opens nothing and names nothing.
     fn a11y(&self, key: &u32, _cx: &Cx<'_, H>) -> Option<A11y<'_>> {
         match self.locate(*key)? {
             Located::Tab(i) => {
@@ -978,8 +979,12 @@ impl<H: ContentLike + PersonLike> Focusable<H> for FilmographyScreen {
             Located::Row(i) => {
                 let credit = self.rows().get(i)?;
                 let a = A11y::new(A11yPath::new().name("row").index(i), A11yRole::Row).with_label(credit.title.as_str());
-                Some(match &credit.local {
-                    Some((_, rk)) => a.with_subject(rk.as_str()),
+                let subject = match &credit.local {
+                    Some((_, rk)) => Some(rk.as_str()),
+                    None => plx_data::watchlist::decode_hex(&credit.catalog_id).map(|_| credit.catalog_id.as_str()),
+                };
+                Some(match subject {
+                    Some(subject) => a.with_subject(subject),
                     None => a,
                 })
             }
@@ -1952,8 +1957,8 @@ pub(crate) mod tests {
 
     /// **The accessibility ids:** the screen answers its own namespace (`filmography`, not the
     /// `person` word it shares), the department pills `tab.<i>` and the open department's credits
-    /// `row.<i>`; a credit a server holds carries that copy's ratingKey as its subject, and the
-    /// view conforms.
+    /// `row.<i>`; a credit a server holds carries that copy's ratingKey as its subject, one no server
+    /// holds its catalog id (the page its OK opens), one with neither nothing, and the view conforms.
     #[test]
     fn tabs_and_rows_answer_their_ids_and_conform() {
         assert!(!filmography_conforms().is_empty());
@@ -1978,18 +1983,23 @@ pub(crate) mod tests {
         assert_eq!(find("tab.2"), None, "two departments");
         assert_eq!(find("row.39"), s.elem_for_row(39));
         assert_eq!(find("row.40"), None, "forty credits in Actor");
-        let row = Focusable::<FilmographyHost>::a11y(&s, &find("row.3").unwrap(), &c).unwrap();
+        let row3 = find("row.3").unwrap();
+        let row = Focusable::<FilmographyHost>::a11y(&s, &row3, &c).unwrap();
         assert_eq!(row.role, Role::Row);
         assert_eq!(row.label.as_deref(), Some("Film 3"));
-        assert_eq!(row.subject, None, "no copy on a server");
+        assert_eq!(row.subject, None, "no copy on a server and no catalog id: nothing to open");
+        s.model[0].rows[3].catalog_id = "cdcdcdcdcdcdcdcdcdcdcdcd".into();
+        let row = Focusable::<FilmographyHost>::a11y(&s, &row3, &c).unwrap();
+        assert_eq!(row.subject.as_deref(), Some("cdcdcdcdcdcdcdcdcdcdcdcd"), "the catalog page its OK opens");
 
         s.department = "Writer".to_string();
         s.sync_keys(); // re-indexes the open department's credits
         s.sync_rows(0, false);
         namespaces.push(conform::<FilmographyHost, _>(&s, &c));
         let first = Focusable::<FilmographyHost>::a11y_find(&s, &A11yPath::parse_relative("row.0").unwrap(), &c).unwrap();
+        s.model[1].rows[0].catalog_id = "abababababababababababab".into();
         let written = Focusable::<FilmographyHost>::a11y(&s, &first, &c).unwrap();
-        assert_eq!(written.subject.as_deref(), Some("77"), "the held copy's ratingKey");
+        assert_eq!(written.subject.as_deref(), Some("77"), "the held copy's ratingKey, over its catalog id");
     
         namespaces
     }
