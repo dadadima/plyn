@@ -680,6 +680,9 @@ impl FilmographyScreen {
             self.pick_tab(i, fx);
             return;
         }
+        // A credit a server holds opens that server's Detail; one no server holds opens its catalog
+        // page, the same Detail over the Plex catalog (discussion #1659), so browsing goes on from
+        // a title to its cast and back to another title.
         if let Some((sid, rk)) = self.focused_target(focus) {
             fx.push(plx_machine::machine::Fx::App(AppFx::Content(
                 ContentReq::Push(ContentArg::Detail {
@@ -687,6 +690,8 @@ impl FilmographyScreen {
                     rk: rk.to_string(),
                 }),
             )));
+        } else if let Some(hex) = self.watchlist_hex(focus) {
+            fx.push(plx_machine::machine::Fx::App(AppFx::Content(ContentReq::Push(ContentArg::Catalog { hex }))));
         }
     }
 
@@ -1737,11 +1742,16 @@ pub(crate) mod tests {
         assert!(has_content(&out, |r| matches!(r, ContentReq::Back)));
     }
 
+    /// A credit a server holds opens its server Detail, even when it also has a catalog id (the
+    /// owner's rule, discussion #1659: a title you have never opens its catalog page); one no server
+    /// holds opens its catalog page; one with no catalog id either has nothing to open.
     #[test]
-    fn joined_row_commit_pushes_detail_and_external_row_does_nothing() {
+    fn a_joined_row_opens_its_detail_and_a_catalog_row_opens_its_catalog_page() {
         let _serial = plx_base::testlock::serial();
         let mut s = screen(10, &_serial);
         select(&mut s, "Writer");
+        s.model[1].rows[0].catalog_id = "abababababababababababab".into();
+        s.sync_keys();
         let held = focus(&s, Located::Row(0));
         let (_, out, _) = step_screen(&mut s, &ScreenEvent::PressCommit(PressId(1)), Some(held));
         assert!(has_content(&out, |r| matches!(
@@ -1749,15 +1759,21 @@ pub(crate) mod tests {
             ContentReq::Push(ContentArg::Detail { sid, rk })
                 if *sid == ServerId::UNSET && rk == "77"
         )));
+        assert!(!has_content(&out, |r| matches!(r, ContentReq::Push(ContentArg::Catalog { .. }))));
 
         select(&mut s, "Actor");
+        s.model[0].rows[0].catalog_id = "cdcdcdcdcdcdcdcdcdcdcdcd".into();
+        s.sync_keys();
         let external = focus(&s, Located::Row(0));
-        let (_, out, _) = step_screen(
-            &mut s,
-            &ScreenEvent::PressCommit(PressId(2)),
-            Some(external),
-        );
-        assert!(!has_content(&out, |_| true));
+        let (_, out, _) = step_screen(&mut s, &ScreenEvent::PressCommit(PressId(2)), Some(external));
+        assert!(has_content(&out, |r| matches!(
+            r,
+            ContentReq::Push(ContentArg::Catalog { hex }) if *hex == [0xcd; 12]
+        )), "a title no server holds opens its catalog page");
+
+        let unknown = focus(&s, Located::Row(1));
+        let (_, out, _) = step_screen(&mut s, &ScreenEvent::PressCommit(PressId(3)), Some(unknown));
+        assert!(!has_content(&out, |_| true), "no server and no catalog id: nothing to open");
     }
 
     #[test]
